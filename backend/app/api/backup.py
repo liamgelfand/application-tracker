@@ -18,14 +18,17 @@ from fastapi import APIRouter, File, HTTPException, UploadFile
 from fastapi.responses import Response
 
 from ..config import settings
+from ..core.security import reset_cipher
 from ..db import engine, init_db
 from ..schemas import MessageOut
+from ..services import sync_lock
 
 router = APIRouter(prefix="/api/backup", tags=["backup"])
 
 DB_NAME = "tracker.db"
 KEY_NAME = "secret.key"
 _MAX_UPLOAD_BYTES = 200 * 1024 * 1024
+_LIVE_FILES = (DB_NAME, f"{DB_NAME}-wal", f"{DB_NAME}-shm", KEY_NAME)
 
 
 def _snapshot_database(destination: Path) -> None:
@@ -93,6 +96,23 @@ async def restore_backup(file: UploadFile = File(...)) -> MessageOut:
             status_code=400, detail=f"Backup is missing {DB_NAME}"
         )
 
+    # Swapping the database under a running sync would corrupt or lose data.
+    if not sync_lock.try_acquire():
+        raise HTTPException(
+            status_code=409,
+            detail="An inbox sync is running. Try again once it finishes.",
+        )
+    try:
+        _restore_archive(archive, names)
+    finally:
+        sync_lock.release()
+
+    return MessageOut(
+        message="Backup restored. Restart AppTracker to finish loading it."
+    )
+
+
+def _restore_archive(archive: zipfile.ZipFile, names: set[str]) -> None:
     data_dir = settings.data_path
     with tempfile.TemporaryDirectory() as tmp:
         staged_db = Path(tmp) / DB_NAME
@@ -129,20 +149,30 @@ async def restore_backup(file: UploadFile = File(...)) -> MessageOut:
         rollback = data_dir / f"pre-restore-{stamp}"
         rollback.mkdir(parents=True, exist_ok=True)
         engine.dispose()
-        for name in (DB_NAME, f"{DB_NAME}-wal", f"{DB_NAME}-shm", KEY_NAME):
+        for name in _LIVE_FILES:
             existing = data_dir / name
             if existing.exists():
                 shutil.move(str(existing), str(rollback / name))
 
-        shutil.copy2(staged_db, data_dir / DB_NAME)
-        if staged_key is not None:
-            shutil.copy2(staged_key, data_dir / KEY_NAME)
-        elif (rollback / KEY_NAME).exists():
-            # No key in the archive: the existing one is the best chance of
-            # still decrypting saved credentials.
-            shutil.copy2(rollback / KEY_NAME, data_dir / KEY_NAME)
+        try:
+            shutil.copy2(staged_db, data_dir / DB_NAME)
+            if staged_key is not None:
+                shutil.copy2(staged_key, data_dir / KEY_NAME)
+            elif (rollback / KEY_NAME).exists():
+                # No key in the archive: the existing one is the best chance of
+                # still decrypting saved credentials.
+                shutil.copy2(rollback / KEY_NAME, data_dir / KEY_NAME)
+        except OSError as exc:
+            # Put the previous dataset back exactly as it was.
+            for name in _LIVE_FILES:
+                (data_dir / name).unlink(missing_ok=True)
+                if (rollback / name).exists():
+                    shutil.move(str(rollback / name), str(data_dir / name))
+            raise HTTPException(
+                status_code=500,
+                detail=f"Restore failed; your previous data was kept: {exc}",
+            ) from exc
 
+    # Secrets in the restored database are encrypted with the restored key.
+    reset_cipher()
     init_db()
-    return MessageOut(
-        message="Backup restored. Restart AppTracker to finish loading it."
-    )

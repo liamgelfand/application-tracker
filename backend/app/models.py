@@ -148,6 +148,9 @@ class EmailAccount(Base):
     active: Mapped[bool] = mapped_column(Boolean, default=True)
     last_synced_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     last_seen_uid: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # IMAP UIDVALIDITY of `folder` when last_seen_uid was recorded; a change
+    # means the server renumbered the folder and old UIDs are meaningless.
+    uid_validity: Mapped[int | None] = mapped_column(Integer, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
 
 

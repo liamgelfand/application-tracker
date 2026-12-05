@@ -13,6 +13,7 @@ import type {
   Suggestion,
   SuggestionApprovePayload,
   SyncProgress,
+  SyncStarted,
   UpdateStatus,
 } from "./types";
 
@@ -206,19 +207,21 @@ export const api = {
       method: "POST",
       body: JSON.stringify(data),
     }),
-  resetEmailAccount: (id: number) =>
-    request<{ message: string }>(`/email-accounts/${id}/reset`, { method: "POST" }),
+  // With sync, the re-analysis starts in the background under the same lock.
+  resetEmailAccount: (id: number, sync = false) =>
+    request<{ message: string }>(`/email-accounts/${id}/reset${sync ? "?sync=true" : ""}`, {
+      method: "POST",
+    }),
+  // Syncs run in the background (409 if one is already running);
+  // follow getSyncProgress for the outcome.
   catchUpEmailAccount: (id: number, lookback = 75) =>
-    request<{
-      ok: boolean;
-      message: string;
-      stats: Record<string, number>;
-    }>(`/email-accounts/${id}/catch-up?lookback=${lookback}`, { method: "POST" }),
+    request<SyncStarted>(`/email-accounts/${id}/catch-up?lookback=${lookback}`, {
+      method: "POST",
+    }),
   syncEmailAccount: (id: number) =>
-    request<{ ok: boolean; stats: Record<string, number> }>(
-      `/email-accounts/${id}/sync`,
-      { method: "POST" }
-    ),
+    request<SyncStarted>(`/email-accounts/${id}/sync`, { method: "POST" }),
+  syncAllEmailAccounts: () =>
+    request<SyncStarted>("/email-accounts/sync-all", { method: "POST" }),
   getSyncProgress: () =>
     request<SyncProgress>("/email-accounts/sync-progress"),
 
