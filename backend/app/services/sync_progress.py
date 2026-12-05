@@ -47,6 +47,24 @@ def is_stalled() -> bool:
         return (time.monotonic() - _last_update) > STALL_AFTER_S
 
 
+def begin(account_id: int, account_name: str) -> None:
+    """Mark a sync as running before the (slow) IMAP connect, so a UI that
+    just kicked one off sees it immediately."""
+    with _lock:
+        _state.update(
+            {
+                "running": True,
+                "account_id": account_id,
+                "account_name": account_name,
+                "phase": "connecting",
+                "current": 0,
+                "total": 0,
+                "message": f"Checking {account_name}…",
+            }
+        )
+        _touch()
+
+
 def start(account_id: int, account_name: str, total: int) -> None:
     with _lock:
         _state.update(

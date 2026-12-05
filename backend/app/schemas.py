@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from .models import (
     ApplicationStatus,
@@ -60,6 +60,22 @@ class ApplicationUpdate(BaseModel):
     job_id: str | None = None
     date_applied: datetime | None = None
     status_note: str | None = None  # optional note attached to a status change
+
+    # Omitting these is fine, but they back NOT NULL columns, so an explicit
+    # null (or blank name) must be a 422 rather than a database error.
+    @field_validator("company", "title", "status", mode="before")
+    @classmethod
+    def _reject_null(cls, value):
+        if value is None:
+            raise ValueError("may be omitted but not null")
+        return value
+
+    @field_validator("company", "title")
+    @classmethod
+    def _reject_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("must not be blank")
+        return value
 
 
 class ApplicationOut(ApplicationBase):
@@ -289,3 +305,11 @@ class SyncProgressOut(BaseModel):
     current: int = 0
     total: int = 0
     message: str = ""
+
+
+class SyncStartedOut(BaseModel):
+    """Sync Now / catch-up return at once; follow /sync-progress for the rest."""
+
+    ok: bool = True
+    started: bool
+    message: str

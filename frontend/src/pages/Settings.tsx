@@ -565,37 +565,34 @@ export default function Settings() {
     mutationFn: (id: number) => api.deleteEmailAccount(id),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["emailAccounts"] }),
   });
+  // Syncs return as soon as they start; the progress poll (and SyncToast)
+  // reports how they end and refreshes accounts/suggestions afterwards.
+  const syncStarted = () =>
+    queryClient.invalidateQueries({ queryKey: ["syncProgress"] });
   const syncAccount = useMutation({
     mutationFn: (id: number) => api.syncEmailAccount(id),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["emailAccounts"] });
-      queryClient.invalidateQueries({ queryKey: ["suggestions"] });
-    },
+    onSuccess: syncStarted,
+    onError: (e: Error) => window.alert(e.message),
   });
   const catchUpAccount = useMutation({
     mutationFn: (id: number) => api.catchUpEmailAccount(id, 75),
     onSuccess: (res) => {
-      queryClient.invalidateQueries({ queryKey: ["emailAccounts"] });
-      queryClient.invalidateQueries({ queryKey: ["suggestions"] });
+      syncStarted();
       window.alert(res.message);
     },
     onError: (e: Error) => window.alert(e.message),
   });
   const resetAccount = useMutation({
-    mutationFn: async (id: number) => {
-      await api.resetEmailAccount(id);
-      return api.syncEmailAccount(id);
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["emailAccounts"] });
-      queryClient.invalidateQueries({ queryKey: ["suggestions"] });
-    },
+    mutationFn: (id: number) => api.resetEmailAccount(id, true),
+    onSuccess: syncStarted,
+    onError: (e: Error) => window.alert(e.message),
   });
   const { data: syncProgress } = useQuery({
     queryKey: ["syncProgress"],
     queryFn: () => api.getSyncProgress(),
     refetchInterval: (q) => (q.state.data?.running ? 800 : 4000),
   });
+  const syncBusy = !!syncProgress?.running;
 
   const toggleAutoApply = useMutation({
     mutationFn: (value: boolean) =>
@@ -788,15 +785,17 @@ export default function Settings() {
                   <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
                     <button
                       className="btn-secondary"
-                      disabled={syncAccount.isPending}
+                      disabled={syncAccount.isPending || syncBusy}
                       onClick={() => syncAccount.mutate(a.id)}
                     >
-                      {syncAccount.isPending ? "Syncing..." : "Sync Now"}
+                      {syncAccount.isPending || (syncBusy && syncProgress?.account_id === a.id)
+                        ? "Syncing..."
+                        : "Sync Now"}
                     </button>
                     <button
                       className="btn-primary"
                       title="Re-scan recent mail. Already-classified emails are skipped (no Claude cost)."
-                      disabled={catchUpAccount.isPending}
+                      disabled={catchUpAccount.isPending || syncBusy}
                       onClick={() => catchUpAccount.mutate(a.id)}
                     >
                       {catchUpAccount.isPending ? "Catching up…" : "Catch up missed"}
@@ -804,7 +803,7 @@ export default function Settings() {
                     <button
                       className="btn-secondary"
                       title="Deletes the last 10 processed markers and re-runs Claude on them. Costs credits."
-                      disabled={resetAccount.isPending}
+                      disabled={resetAccount.isPending || syncBusy}
                       onClick={() => {
                         if (
                           confirm(
