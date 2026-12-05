@@ -1,6 +1,6 @@
 import { useEffect, useRef } from "react";
 import { NavLink, Route, Routes } from "react-router-dom";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api/client";
 import Dashboard from "./pages/Dashboard";
 import AddApplication from "./pages/AddApplication";
@@ -17,6 +17,19 @@ function SyncToast() {
     queryFn: () => api.getSyncProgress(),
     refetchInterval: (q) => (q.state.data?.running ? 700 : 5000),
   });
+
+  // Syncs run in the background, so refresh what they change once one ends.
+  const queryClient = useQueryClient();
+  const wasRunning = useRef(false);
+  const running = progress?.running ?? false;
+  useEffect(() => {
+    if (wasRunning.current && !running) {
+      queryClient.invalidateQueries({ queryKey: ["emailAccounts"] });
+      queryClient.invalidateQueries({ queryKey: ["suggestions"] });
+      queryClient.invalidateQueries({ queryKey: ["applications"] });
+    }
+    wasRunning.current = running;
+  }, [running, queryClient]);
 
   if (!progress) return null;
   if (!progress.running && progress.phase !== "error") return null;

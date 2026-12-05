@@ -136,6 +136,12 @@ export interface AppSettings {
   hidden_board_statuses: ApplicationStatus[];
 }
 
+export interface SyncStarted {
+  ok: boolean;
+  started: boolean;
+  message: string;
+}
+
 export interface SyncProgress {
   running: boolean;
   account_id: number | null;

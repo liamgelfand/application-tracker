@@ -71,6 +71,13 @@ def _migrate_sqlite_columns() -> None:
                 "ALTER TABLE suggestions ADD COLUMN email_date DATETIME"
             )
 
+        rows = conn.exec_driver_sql("PRAGMA table_info(email_accounts)").fetchall()
+        cols = {r[1] for r in rows}
+        if "uid_validity" not in cols:
+            conn.exec_driver_sql(
+                "ALTER TABLE email_accounts ADD COLUMN uid_validity INTEGER"
+            )
+
 
 def _run_data_backfills() -> None:
     """Idempotent row updates that run once after schema migrations."""

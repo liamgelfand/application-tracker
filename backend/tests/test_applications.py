@@ -87,3 +87,40 @@ def test_dismissed_follow_up_stays_hidden_until_app_changes(client):
     assert [a["id"] for a in client.get("/api/applications/reminders").json()] == [app_id]
     assert client.post(f"/api/applications/{app_id}/dismiss-follow-up").status_code == 200
     assert client.get("/api/applications/reminders").json() == []
+
+
+def test_patch_rejects_null_or_blank_required_fields(client):
+    app_id = client.post(
+        "/api/applications",
+        json={"company": "Acme", "title": "SWE", "location": "NYC"},
+    ).json()["id"]
+
+    for body in (
+        {"company": None},
+        {"title": None},
+        {"status": None},
+        {"company": "   "},
+        {"title": ""},
+    ):
+        r = client.patch(f"/api/applications/{app_id}", json=body)
+        assert r.status_code == 422, body
+
+    # Optional fields may still be cleared with an explicit null.
+    r = client.patch(f"/api/applications/{app_id}", json={"location": None})
+    assert r.status_code == 200
+    assert r.json()["location"] is None
+    assert r.json()["company"] == "Acme"
+
+
+def test_search_treats_like_wildcards_literally(client):
+    for company in ("100% Remote", "1000 Remote", "foo_bar", "fooXbar"):
+        client.post("/api/applications", json={"company": company, "title": "SWE"})
+
+    def search(term):
+        r = client.get("/api/applications", params={"search": term})
+        return sorted(a["company"] for a in r.json())
+
+    assert search("100%") == ["100% Remote"]
+    assert search("foo_bar") == ["foo_bar"]
+    assert search("%") == ["100% Remote"]
+    assert search("remote") == ["100% Remote", "1000 Remote"]

@@ -52,9 +52,12 @@ EXPORT_FIELDS = [
     "skills",
     "notes",
     "contact_email",
+    "job_id",
     "date_applied",
     "description",
 ]
+
+_MAX_IMPORT_BYTES = 10 * 1024 * 1024
 
 
 @router.get("", response_model=list[ApplicationOut])
@@ -67,12 +70,16 @@ def list_applications(
     if status is not None:
         stmt = stmt.where(Application.status == status)
     if search:
-        like = f"%{search}%"
+        # Match % and _ literally rather than as wildcards.
+        escaped = (
+            search.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        )
+        like = f"%{escaped}%"
         stmt = stmt.where(
             or_(
-                Application.company.ilike(like),
-                Application.title.ilike(like),
-                Application.location.ilike(like),
+                Application.company.ilike(like, escape="\\"),
+                Application.title.ilike(like, escape="\\"),
+                Application.location.ilike(like, escape="\\"),
             )
         )
     stmt = stmt.order_by(Application.updated_at.desc())
@@ -142,13 +149,24 @@ def export_applications(
     )
 
 
-def _coerce_status(value: str | None) -> ApplicationStatus:
-    if not value:
+def _coerce_status(value: str | None) -> ApplicationStatus | None:
+    """Parse a status; None when it is set but not one we know."""
+    if not value or not value.strip():
         return ApplicationStatus.saved
     try:
         return ApplicationStatus(value.strip().lower())
     except ValueError:
-        return ApplicationStatus.saved
+        return None
+
+
+def _import_key(
+    company: str, title: str, job_id: str | None, date_applied: datetime | None
+) -> tuple:
+    """What makes an imported row the same application as an existing one."""
+    if date_applied is not None:
+        # SQLite hands datetimes back naive; compare like with like.
+        date_applied = date_applied.replace(tzinfo=None)
+    return (company, title, (job_id or "").strip(), date_applied)
 
 
 def _coerce_date(value: str | None) -> datetime | None:
@@ -543,7 +561,13 @@ def merge_applications(
 async def import_applications(
     file: UploadFile = File(...), db: Session = Depends(get_db)
 ) -> MessageOut:
-    raw = (await file.read()).decode("utf-8-sig", errors="replace")
+    data_bytes = await file.read(_MAX_IMPORT_BYTES + 1)
+    if len(data_bytes) > _MAX_IMPORT_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail=f"Import file is larger than {_MAX_IMPORT_BYTES // (1024 * 1024)} MB",
+        )
+    raw = data_bytes.decode("utf-8-sig", errors="replace")
     filename = (file.filename or "").lower()
 
     rows: list[dict] = []
@@ -556,7 +580,14 @@ async def import_applications(
     else:
         rows = list(csv.DictReader(io.StringIO(raw)))
 
+    existing = {
+        _import_key(a.company, a.title, a.job_id, a.date_applied)
+        for a in db.execute(select(Application)).scalars()
+    }
+
     imported = 0
+    duplicates = 0
+    unknown_status = 0
     for row in rows:
         if not isinstance(row, dict):
             continue
@@ -564,18 +595,34 @@ async def import_applications(
         title = (row.get("title") or "").strip()
         if not company and not title:
             continue
+        company = company or "Unknown"
+        title = title or "Unknown"
+        job_id = (row.get("job_id") or "").strip() or None
+        date_applied = _coerce_date(row.get("date_applied"))
+        key = _import_key(company, title, job_id, date_applied)
+        # Only rows already saved count: repeats within one file may be
+        # genuinely different (e.g. same role in two cities).
+        if key in existing:
+            duplicates += 1
+            continue
+
+        status = _coerce_status(row.get("status"))
+        if status is None:
+            unknown_status += 1
+            status = ApplicationStatus.saved
         app = Application(
-            company=company or "Unknown",
-            title=title or "Unknown",
+            company=company,
+            title=title,
             location=(row.get("location") or None),
             url=(row.get("url") or None),
             source=(row.get("source") or None),
             salary=(row.get("salary") or None),
-            status=_coerce_status(row.get("status")),
+            status=status,
             skills=(row.get("skills") or None),
             notes=(row.get("notes") or None),
             contact_email=(row.get("contact_email") or None),
-            date_applied=_coerce_date(row.get("date_applied")),
+            job_id=job_id,
+            date_applied=date_applied,
             description=(row.get("description") or None),
         )
         db.add(app)
@@ -592,7 +639,14 @@ async def import_applications(
         imported += 1
 
     db.commit()
-    return MessageOut(message=f"Imported {imported} application(s).")
+    message = f"Imported {imported} application(s)."
+    if duplicates:
+        message += f" Skipped {duplicates} duplicate(s) already in your list."
+    if unknown_status:
+        message += (
+            f" {unknown_status} row(s) had an unrecognized status and were set to Saved."
+        )
+    return MessageOut(message=message)
 
 
 @router.get("/{app_id}", response_model=ApplicationDetailOut)

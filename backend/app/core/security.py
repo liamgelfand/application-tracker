@@ -34,6 +34,12 @@ def _get_fernet() -> Fernet:
     return _fernet
 
 
+def reset_cipher() -> None:
+    """Forget the cached key so the next use reloads it (e.g. after a restore)."""
+    global _fernet
+    _fernet = None
+
+
 def encrypt(plaintext: str | None) -> str | None:
     """Encrypt a secret for storage. Returns None for empty input."""
     if not plaintext:
