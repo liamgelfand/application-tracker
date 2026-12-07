@@ -114,3 +114,158 @@ def test_swap_helper_follows_the_port_file_not_a_fixed_port(tmp_path, monkeypatc
     assert f"$portFile = '{port_file(app_settings.data_path)}'" in script
     assert "/api/identity" in script and f'"{APP_ID}"' in script
     assert "127.0.0.1:8000" not in script
+
+
+# --- check / download / hash verification (network mocked) -------------------
+
+def _supported(monkeypatch):
+    monkeypatch.setattr(updater, "unsupported_reason", lambda: None)
+
+
+def _release(tag: str, *, with_asset=True, with_sha=True) -> dict:
+    assets = []
+    if with_asset:
+        assets.append({
+            "name": updater.ASSET_NAME,
+            "browser_download_url": "https://example.invalid/AppTracker.exe",
+            "size": 3,
+        })
+    if with_sha:
+        assets.append({
+            "name": f"{updater.ASSET_NAME}.sha256",
+            "browser_download_url": "https://example.invalid/AppTracker.exe.sha256",
+        })
+    return {"tag_name": tag, "body": "notes", "assets": assets}
+
+
+def test_check_finds_newer_release(monkeypatch):
+    _supported(monkeypatch)
+    monkeypatch.setattr(updater, "_get_json", lambda *_a: _release("v99.0.0"))
+
+    info = updater.check_for_update()
+
+    assert info.update_available
+    assert info.latest_version == "99.0.0"
+    assert info.asset_url.endswith("AppTracker.exe")
+    assert info.sha_url.endswith(".sha256")
+
+
+@pytest.mark.parametrize(
+    "release, reason",
+    [
+        (_release(f"v{__version__}"), "latest version"),
+        (_release("v0.0.1"), "latest version"),
+        (_release("v99.0.0", with_asset=False), "does not include"),
+        (_release(""), "no version tag"),
+    ],
+)
+def test_check_reports_why_no_update(monkeypatch, release, reason):
+    _supported(monkeypatch)
+    monkeypatch.setattr(updater, "_get_json", lambda *_a: release)
+
+    info = updater.check_for_update()
+
+    assert not info.update_available
+    assert reason in info.reason
+
+
+def test_check_survives_being_offline(monkeypatch):
+    _supported(monkeypatch)
+
+    def offline(*_a):
+        raise OSError("no route to host")
+
+    monkeypatch.setattr(updater, "_get_json", offline)
+    info = updater.check_for_update()
+    assert not info.update_available
+    assert "Could not reach GitHub" in info.reason
+
+
+def _fake_download(payload: bytes):
+    def download(_url, dest, **_kw):
+        dest.write_bytes(payload)
+
+    return download
+
+
+def _info() -> updater.UpdateInfo:
+    return updater.UpdateInfo(
+        current_version=__version__,
+        latest_version="99.0.0",
+        update_available=True,
+        asset_url="https://example.invalid/AppTracker.exe",
+        sha_url="https://example.invalid/AppTracker.exe.sha256",
+    )
+
+
+def test_download_with_matching_hash_is_staged(tmp_path, monkeypatch):
+    import hashlib
+
+    payload = b"new build"
+    monkeypatch.setattr(updater, "staging_dir", lambda: tmp_path)
+    monkeypatch.setattr(updater, "_download", _fake_download(payload))
+    monkeypatch.setattr(
+        updater, "_expected_hash", lambda _u: hashlib.sha256(payload).hexdigest()
+    )
+
+    staged = updater.download_update(_info())
+
+    assert staged == tmp_path / "AppTracker-99.0.0.exe"
+    assert staged.read_bytes() == payload
+    assert not (tmp_path / "AppTracker-99.0.0.exe.part").exists()
+
+
+def test_download_with_wrong_hash_is_discarded(tmp_path, monkeypatch):
+    monkeypatch.setattr(updater, "staging_dir", lambda: tmp_path)
+    monkeypatch.setattr(updater, "_download", _fake_download(b"tampered"))
+    monkeypatch.setattr(updater, "_expected_hash", lambda _u: "0" * 64)
+
+    with pytest.raises(RuntimeError, match="checksum"):
+        updater.download_update(_info())
+
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_download_refuses_when_no_update(tmp_path, monkeypatch):
+    monkeypatch.setattr(updater, "staging_dir", lambda: tmp_path)
+    info = updater.UpdateInfo(current_version=__version__, reason="up to date")
+    with pytest.raises(RuntimeError, match="up to date"):
+        updater.download_update(info)
+
+
+class _Resp:
+    def __init__(self, text: str):
+        self._data = text.encode()
+
+    def read(self):
+        return self._data
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        return False
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("ABCDEF" + "0" * 58 + "  AppTracker.exe\n", "abcdef" + "0" * 58),
+        ("a" * 64, "a" * 64),
+        ("not-a-hash  AppTracker.exe", None),
+        ("", None),
+    ],
+)
+def test_expected_hash_parsing(monkeypatch, text, expected):
+    monkeypatch.setattr(
+        updater.urllib.request, "urlopen", lambda *_a, **_kw: _Resp(text)
+    )
+    assert updater._expected_hash("https://example.invalid/x.sha256") == expected
+
+
+def test_sha256_of_file(tmp_path):
+    import hashlib
+
+    path = tmp_path / "f.bin"
+    path.write_bytes(b"abc" * 1000)
+    assert updater._sha256(path) == hashlib.sha256(b"abc" * 1000).hexdigest()

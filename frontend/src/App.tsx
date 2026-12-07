@@ -11,7 +11,7 @@ import ReviewQueue from "./pages/ReviewQueue";
 import FollowUps from "./pages/FollowUps";
 import Settings from "./pages/Settings";
 
-function SyncToast() {
+export function SyncToast() {
   const { data: progress } = useQuery({
     queryKey: ["syncProgress"],
     queryFn: () => api.getSyncProgress(),
@@ -19,17 +19,20 @@ function SyncToast() {
   });
 
   // Syncs run in the background, so refresh what they change once one ends.
+  // Keyed on the server's finished-run counter rather than seeing `running`
+  // flip, so a sync that starts and ends between two polls still refreshes.
   const queryClient = useQueryClient();
-  const wasRunning = useRef(false);
-  const running = progress?.running ?? false;
+  const lastFinished = useRef<number | null>(null);
+  const finished = progress?.finished;
   useEffect(() => {
-    if (wasRunning.current && !running) {
+    if (finished === undefined) return;
+    if (lastFinished.current !== null && finished !== lastFinished.current) {
       queryClient.invalidateQueries({ queryKey: ["emailAccounts"] });
       queryClient.invalidateQueries({ queryKey: ["suggestions"] });
       queryClient.invalidateQueries({ queryKey: ["applications"] });
     }
-    wasRunning.current = running;
-  }, [running, queryClient]);
+    lastFinished.current = finished;
+  }, [finished, queryClient]);
 
   if (!progress) return null;
   if (!progress.running && progress.phase !== "error") return null;

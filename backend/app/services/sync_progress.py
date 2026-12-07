@@ -18,6 +18,9 @@ _state: dict[str, Any] = {
     "current": 0,
     "total": 0,
     "message": "",
+    # Bumped every time a sync ends (done or error). The UI reloads data when
+    # it changes, so a sync that finishes between two polls isn't missed.
+    "finished": 0,
 }
 _last_update: float = 0.0
 
@@ -102,6 +105,7 @@ def finish(message: str = "Sync complete") -> None:
                 "message": message,
             }
         )
+        _state["finished"] += 1
         _touch()
 
 
@@ -114,6 +118,7 @@ def fail(message: str) -> None:
                 "message": message,
             }
         )
+        _state["finished"] += 1
         _touch()
 
 
@@ -128,4 +133,5 @@ def release() -> None:
                     "message": "Sync stopped unexpectedly. Try Sync Now again.",
                 }
             )
+            _state["finished"] += 1
             _touch()

@@ -64,8 +64,11 @@ _MAX_IMPORT_BYTES = 10 * 1024 * 1024
 def list_applications(
     status: ApplicationStatus | None = None,
     search: str | None = Query(None),
+    limit: int | None = Query(None, ge=1, le=1000),
+    offset: int = Query(0, ge=0),
     db: Session = Depends(get_db),
 ) -> list[Application]:
+    """List applications, newest activity first. Unpaged unless `limit` is set."""
     stmt = select(Application)
     if status is not None:
         stmt = stmt.where(Application.status == status)
@@ -82,7 +85,12 @@ def list_applications(
                 Application.location.ilike(like, escape="\\"),
             )
         )
-    stmt = stmt.order_by(Application.updated_at.desc())
+    # id breaks updated_at ties so pages don't overlap or skip rows.
+    stmt = stmt.order_by(Application.updated_at.desc(), Application.id.desc())
+    if offset:
+        stmt = stmt.offset(offset)
+    if limit is not None:
+        stmt = stmt.limit(limit)
     return list(db.execute(stmt).scalars().all())
 
 
@@ -236,9 +244,19 @@ def _related_emails(db: Session, app: Application) -> list[EmailActivityOut]:
     # Fuzzy inbox match only for distinctive company names (never "Entry").
     norm = _normalize_company(app.company or "")
     if norm and len(norm) >= 5 and norm not in _GENERIC_COMPANY_MATCH:
+        # Coarse SQL prefilter: the company's alphanumeric chunks in order, so
+        # "AT&T" -> "%AT%T%". The token check below makes the final call.
+        chunks = re.findall(r"[A-Za-z0-9]+", app.company or "")
+        pattern = "%" + "%".join(chunks) + "%"
         recent = db.execute(
             select(ProcessedEmail)
-            .where(ProcessedEmail.is_job_related.is_(True))
+            .where(
+                ProcessedEmail.is_job_related.is_(True),
+                or_(
+                    ProcessedEmail.subject.ilike(pattern),
+                    ProcessedEmail.sender.ilike(pattern),
+                ),
+            )
             .order_by(ProcessedEmail.created_at.desc())
             .limit(200)
         ).scalars().all()

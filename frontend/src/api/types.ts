@@ -152,6 +152,8 @@ export interface SyncProgress {
   message: string;
   stalled: boolean;
   idle_seconds: number;
+  /** Count of syncs that have ended; changes once per finished run. */
+  finished: number;
 }
 
 export interface UpdateStatus {

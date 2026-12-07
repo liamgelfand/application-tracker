@@ -1,0 +1,13 @@
+target-version = "py311"
+line-length = 100
+
+[lint]
+# pyflakes + pycodestyle. Long prompt strings and log lines are fine.
+select = ["E", "F", "W"]
+ignore = ["E501"]
+# `noqa: BLE001` comments document intent even though BLE isn't enforced.
+external = ["BLE"]
+
+[lint.per-file-ignores]
+# Scripts put the backend on sys.path before importing `app`.
+"scripts/*" = ["E402"]

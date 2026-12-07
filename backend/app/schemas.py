@@ -305,6 +305,7 @@ class SyncProgressOut(BaseModel):
     current: int = 0
     total: int = 0
     message: str = ""
+    finished: int = 0
 
 
 class SyncStartedOut(BaseModel):
