@@ -34,8 +34,14 @@ from ..schemas import (
     EmailActivityOut,
     MergeApplicationsIn,
     MessageOut,
+    ResearchApplyIn,
+    ResearchFieldDiff,
+    ResearchProposalOut,
+    ResearchRequest,
     StatusEventOut,
 )
+from ..services import research
+from ..services.llm.service import LLMError, LLMNotConfigured
 from ..services.settings_service import get_follow_up_days
 from ..services.suggestion_service import is_placeholder_title, normalize_label
 
@@ -351,6 +357,81 @@ def dismiss_follow_up(app_id: int, db: Session = Depends(get_db)) -> MessageOut:
     flag_modified(app, "updated_at")
     db.commit()
     return MessageOut(message="Follow-up dismissed")
+
+
+@router.post("/{app_id}/research", response_model=ResearchProposalOut)
+def research_application(
+    app_id: int, payload: ResearchRequest | None = None, db: Session = Depends(get_db)
+) -> ResearchProposalOut:
+    """Fetch the listing and propose fields to fill. Changes nothing by itself."""
+    app = db.get(Application, app_id)
+    if app is None:
+        raise HTTPException(status_code=404, detail="Application not found")
+    payload = payload or ResearchRequest()
+    url = (payload.url or "").strip() or (app.url or "").strip()
+    if not url:
+        raise HTTPException(
+            status_code=400, detail="No listing URL on this application; paste one to research"
+        )
+    try:
+        parsed, final_url = research.research_url(db, url)
+    except research.ResearchError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    except LLMNotConfigured as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except LLMError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    fields, diff = research.build_proposal(app, parsed, final_url, overwrite=payload.overwrite)
+    return ResearchProposalOut(
+        source_url=final_url,
+        fields=fields,
+        diff=[ResearchFieldDiff(**d) for d in diff],
+    )
+
+
+@router.post("/{app_id}/research/apply", response_model=ApplicationDetailOut)
+def apply_research(
+    app_id: int, payload: ResearchApplyIn, db: Session = Depends(get_db)
+) -> ApplicationDetailOut:
+    """Write the fields the user accepted from a research proposal."""
+    app = db.get(Application, app_id)
+    if app is None:
+        raise HTTPException(status_code=404, detail="Application not found")
+    unknown = set(payload.fields) - set(research.RESEARCH_FIELDS)
+    if unknown:
+        raise HTTPException(
+            status_code=400, detail=f"Cannot apply research to: {', '.join(sorted(unknown))}"
+        )
+
+    applied: list[str] = []
+    for field in research.RESEARCH_FIELDS:
+        if field not in payload.fields:
+            continue
+        value = research.clean_value(field, payload.fields[field])
+        if value is None:
+            continue
+        # Never overwrite user data unless they explicitly ticked overwrite.
+        if not payload.overwrite and not research.is_empty_field(app, field):
+            continue
+        if (getattr(app, field) or "").strip() == value:
+            continue
+        setattr(app, field, value)
+        applied.append(field)
+
+    if applied:
+        source = f" from {payload.source_url}" if payload.source_url else ""
+        db.add(
+            StatusEvent(
+                application_id=app.id,
+                from_status=app.status,
+                to_status=app.status,
+                note=f"Research filled {', '.join(applied)}{source}",
+                source=EventSource.system,
+            )
+        )
+        db.commit()
+        db.refresh(app)
+    return _detail_out(db, app)
 
 
 def _title_overlap(a: str, b: str) -> float:

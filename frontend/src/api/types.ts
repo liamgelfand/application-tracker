@@ -78,6 +78,27 @@ export interface ParsedJob {
   skills: string[];
 }
 
+export type ResearchField =
+  | "title"
+  | "location"
+  | "salary"
+  | "skills"
+  | "description"
+  | "url";
+
+export interface ResearchFieldDiff {
+  field: ResearchField;
+  current: string | null;
+  proposed: string;
+  overwrites: boolean;
+}
+
+export interface ResearchProposal {
+  source_url: string;
+  fields: Partial<Record<ResearchField, string | null>>;
+  diff: ResearchFieldDiff[];
+}
+
 export interface LLMProvider {
   id: number;
   name: string;

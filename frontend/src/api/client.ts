@@ -10,6 +10,7 @@ import type {
   HealthStatus,
   LLMProvider,
   ParsedJob,
+  ResearchProposal,
   Suggestion,
   SuggestionApprovePayload,
   SyncProgress,
@@ -72,6 +73,21 @@ export const api = {
     request<ApplicationDetail>("/applications/merge", {
       method: "POST",
       body: JSON.stringify({ source_id: sourceId, target_id: targetId }),
+    }),
+  researchApplication: (id: number, url?: string, overwrite = false) =>
+    request<ResearchProposal>(`/applications/${id}/research`, {
+      method: "POST",
+      body: JSON.stringify({ url: url || null, overwrite }),
+    }),
+  applyResearch: (
+    id: number,
+    fields: Record<string, string>,
+    overwrite: boolean,
+    sourceUrl: string
+  ) =>
+    request<ApplicationDetail>(`/applications/${id}/research/apply`, {
+      method: "POST",
+      body: JSON.stringify({ fields, overwrite, source_url: sourceUrl }),
     }),
   listReminders: () => request<Application[]>("/applications/reminders"),
   dismissFollowUp: (id: number) =>

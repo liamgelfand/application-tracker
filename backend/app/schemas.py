@@ -151,6 +151,31 @@ class ParsedJob(BaseModel):
     skills: list[str] = []
 
 
+# ---------- Research ----------
+class ResearchRequest(BaseModel):
+    url: str | None = Field(None, max_length=2048)  # pasted URL; defaults to app.url
+    overwrite: bool = False  # also propose fields the user already filled
+
+
+class ResearchFieldDiff(BaseModel):
+    field: str
+    current: str | None = None
+    proposed: str
+    overwrites: bool = False  # current value is user data, not empty/placeholder
+
+
+class ResearchProposalOut(BaseModel):
+    source_url: str
+    fields: dict[str, str | None]
+    diff: list[ResearchFieldDiff]
+
+
+class ResearchApplyIn(BaseModel):
+    fields: dict[str, str | None]
+    overwrite: bool = False
+    source_url: str | None = Field(None, max_length=2048)
+
+
 # ---------- LLM providers ----------
 class LLMProviderBase(BaseModel):
     name: str
