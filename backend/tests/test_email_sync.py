@@ -226,6 +226,29 @@ def test_failed_background_sync_releases_lock_and_reports(client, monkeypatch):
     assert "imap down" in state["message"]
 
 
+def test_progress_counts_finished_syncs_even_between_polls(client):
+    """The UI reloads on this counter, so a sync too fast to be seen
+    `running` must still bump it."""
+    from app.services import sync_progress
+
+    def finished():
+        return client.get("/api/email-accounts/sync-progress").json()["finished"]
+
+    before = finished()
+    sync_progress.begin(1, "Inbox")
+    sync_progress.finish("Done")
+    assert finished() == before + 1
+
+    sync_progress.begin(1, "Inbox")
+    sync_progress.fail("boom")
+    sync_progress.release()  # already stopped: must not count twice
+    assert finished() == before + 2
+
+    sync_progress.begin(1, "Inbox")
+    sync_progress.release()  # crashed sync cleared by release
+    assert finished() == before + 3
+
+
 def test_scheduler_runs_when_lock_is_free(monkeypatch):
     from app.services import sync_lock
     from app.services.email import poller
