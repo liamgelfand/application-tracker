@@ -25,6 +25,16 @@ _MAX_LLM_FAILURES = 2
 # Upper bound on back-to-back batches in one sync (25 mails each).
 _MAX_DRAIN_BATCHES = 40
 
+# INFO logs carry only a subject prefix; full subject/sender go to DEBUG.
+_LOG_SUBJECT_CHARS = 40
+
+
+def _short(subject: str | None) -> str:
+    subject = subject or ""
+    if len(subject) <= _LOG_SUBJECT_CHARS:
+        return subject
+    return subject[:_LOG_SUBJECT_CHARS] + "…"
+
 
 def sync_account(
     db: Session,
@@ -157,8 +167,9 @@ def _sync_account(
             continue
 
         sync_progress.tick(idx, subject=msg.subject)
-        logger.info(
-            "Analyzing uid=%s subject=%r from=%r", msg.uid, msg.subject, msg.sender
+        logger.info("Analyzing uid=%s subject=%r", msg.uid, _short(msg.subject))
+        logger.debug(
+            "uid=%s full subject=%r from=%r", msg.uid, msg.subject, msg.sender
         )
 
         # End the read transaction before analyze/LLM so API requests aren't blocked.
@@ -176,7 +187,7 @@ def _sync_account(
         except LLMError as exc:
             logger.warning(
                 "LLM analysis failed for uid %s (%r): %s — will retry next sync",
-                msg.uid, msg.subject, exc,
+                msg.uid, _short(msg.subject), exc,
             )
             llm_failed = True
             analysis = {}
@@ -184,7 +195,8 @@ def _sync_account(
             # One malformed email must not take down the sync thread and leave
             # the UI showing a sync that never finishes.
             logger.exception(
-                "Unexpected error analyzing uid %s (%r): %s", msg.uid, msg.subject, exc
+                "Unexpected error analyzing uid %s (%r): %s",
+                msg.uid, _short(msg.subject), exc,
             )
             llm_failed = True
             analysis = {}
@@ -196,13 +208,13 @@ def _sync_account(
 
         if not llm_failed and analysis:
             logger.info(
-                "uid=%s → is_job_related=%s kind=%s confidence=%s summary=%r",
+                "uid=%s → is_job_related=%s kind=%s confidence=%s",
                 msg.uid,
                 analysis.get("is_job_related"),
                 analysis.get("kind"),
                 analysis.get("confidence"),
-                analysis.get("summary"),
             )
+            logger.debug("uid=%s summary=%r", msg.uid, analysis.get("summary"))
 
         if analysis.get("is_job_related"):
             is_job_related = True

@@ -1,6 +1,5 @@
 from app.db import SessionLocal
 from app.models import (
-    Application,
     ApplicationStatus,
     Suggestion,
     SuggestionKind,

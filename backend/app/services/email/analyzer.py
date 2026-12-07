@@ -2,13 +2,14 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ...models import Application, ApplicationStatus
 from ..llm.service import complete_json, get_active_provider
-from ..suggestion_service import _titles_match, extract_job_id
+from ..suggestion_service import _titles_match, extract_job_id, normalize_label
 from .prefilter import clean_body, is_blocked, is_otp_or_verification
 from .subject_fastpath import try_fastpath
 
@@ -38,7 +39,12 @@ SYSTEM_PROMPT = (
 
 VALID_STATUSES = [s.value for s in ApplicationStatus]
 
-USER_TEMPLATE = """User's existing applications (id | company | title | job_id | current status):
+# Cap on same-company applications listed in the prompt, newest first.
+MAX_PROMPT_CANDIDATES = 20
+# When the email names no company we track, send only a few recent rows.
+FALLBACK_PROMPT_CANDIDATES = 10
+
+USER_TEMPLATE = """User's existing applications that may be relevant (id | company | title | job_id | current status):
 {applications}
 
 Email to analyze:
@@ -75,6 +81,48 @@ CRITICAL: If the email is a rejection (or any clear status update), you MUST set
 suggested_status to the matching status value. Never leave suggested_status null
 when kind is status_change — a null status only adds a note and does not update the board.
 """
+
+
+def _company_hint_text(sender: str, subject: str) -> str:
+    """Normalized sender + subject, in two spellings so either form can match.
+
+    "J.P. Morgan" normalizes to "jp morgan" while "noreply@capitalone.com" only
+    splits into words when punctuation becomes spaces.
+    """
+    raw = f"{sender or ''} {subject or ''}"
+    spaced = re.sub(r"[^A-Za-z0-9 ]", " ", raw)
+    return f"{normalize_label(raw)} {normalize_label(spaced)}"
+
+
+def _candidate_applications(
+    db: Session, *, sender: str, subject: str
+) -> list[Application]:
+    """Applications worth listing in the prompt for this email.
+
+    Same-company rows (capped, most recently updated first). When the email
+    names no company we track, a small recent set so the model can still match.
+    """
+    apps = list(
+        db.execute(
+            select(Application).order_by(
+                Application.updated_at.desc(), Application.id.desc()
+            )
+        ).scalars()
+    )
+    hint = _company_hint_text(sender, subject)
+
+    matches: list[Application] = []
+    for a in apps:
+        norm = normalize_label(a.company or "")
+        if not norm:
+            continue
+        compact = norm.replace(" ", "")
+        if re.search(rf"\b(?:{re.escape(norm)}|{re.escape(compact)})\b", hint):
+            matches.append(a)
+
+    if matches:
+        return matches[:MAX_PROMPT_CANDIDATES]
+    return apps[:FALLBACK_PROMPT_CANDIDATES]
 
 
 def analyze_email(
@@ -148,7 +196,7 @@ def analyze_email(
         )
         return fast
 
-    apps = db.execute(select(Application)).scalars().all()
+    apps = _candidate_applications(db, sender=sender, subject=subject)
     app_lines = (
         "\n".join(
             f"{a.id} | {a.company} | {a.title} | {a.job_id or '-'} | {a.status.value}"
