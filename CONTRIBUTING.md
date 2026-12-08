@@ -23,6 +23,30 @@ make dev     # run both servers
    - Frontend: `cd frontend && npm run build`
 4. Commit with a clear message (see below) and open a pull request.
 
+## Database migrations
+
+The schema is managed with [Alembic](https://alembic.sqlalchemy.org/). The app
+upgrades the database to the latest revision on every startup (and after a
+backup restore), so users never run migrations by hand.
+
+When you change `backend/app/models.py`, add a revision in the same PR:
+
+```bash
+cd backend
+alembic revision --autogenerate -m "add foo to applications"
+```
+
+Review the generated file in `backend/alembic/versions/` before committing —
+autogenerate misses some changes (renames, server defaults) and SQLite needs
+batch mode for most alterations, which `env.py` enables. Check it applies with
+`alembic upgrade head`. New non-nullable columns need a `server_default`, since
+existing rows have no value.
+
+`tests/test_migrations.py` fails if the models and the migrations disagree,
+so CI catches a forgotten revision. The CLI uses the same database as the app
+(`DATA_DIR` or the per-user data directory); point `DATA_DIR` at a scratch
+directory if you don't want to touch your real data.
+
 ## Commit messages
 
 We loosely follow [Conventional Commits](https://www.conventionalcommits.org/):

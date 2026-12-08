@@ -34,6 +34,15 @@ datas = [(str(FRONTEND_DIST), "frontend/dist")]
 if ICON.exists():
     datas.append((str(ICON), "assets"))
 
+# Database migrations run on startup. app/db.py resolves these under
+# sys._MEIPASS when frozen, mirroring backend/alembic + backend/alembic.ini.
+datas += [
+    (str(BACKEND / "alembic.ini"), "."),
+    (str(BACKEND / "alembic" / "env.py"), "alembic"),
+    (str(BACKEND / "alembic" / "script.py.mako"), "alembic"),
+    (str(BACKEND / "alembic" / "versions" / "*.py"), "alembic/versions"),
+]
+
 # litellm reads model_prices_and_context_window_backup.json at import. Without
 # it the packaged app re-downloads the pricing map from GitHub on every call,
 # which turns a network hiccup into a stalled inbox sync.
@@ -46,6 +55,12 @@ tiktoken_imports = (
     collect_submodules("tiktoken")
     + collect_submodules("tiktoken_ext")
     + ["tiktoken_ext.openai_public", "tiktoken.load", "tiktoken.registry"]
+)
+
+# env.py and the revision files are loaded from disk by path, so their
+# imports (alembic.op, alembic.ddl.sqlite, ...) are invisible to analysis.
+alembic_imports = collect_submodules(
+    "alembic", filter=lambda name: not name.startswith("alembic.testing")
 )
 
 a = Analysis(
@@ -75,6 +90,7 @@ a = Analysis(
         "app.api.updates",
         "app.services.updater",
         *tiktoken_imports,
+        *alembic_imports,
     ],
     hookspath=[],
     hooksconfig={},
