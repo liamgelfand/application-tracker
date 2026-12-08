@@ -179,3 +179,179 @@ def test_analytics_empty(client):
     assert data["funnel"][0]["count"] == 0
     assert data["by_source"] == []
     assert data["by_company"] == []
+
+
+def _set_event_times(app_id, offsets_days):
+    """Rewrite an app's status-event timestamps, oldest first, to day offsets."""
+    from datetime import datetime, timedelta
+
+    from app.db import SessionLocal
+    from app.models import Application, StatusEvent
+
+    base = datetime(2026, 1, 1)
+    db = SessionLocal()
+    events = (
+        db.query(StatusEvent)
+        .filter(StatusEvent.application_id == app_id)
+        .order_by(StatusEvent.id.asc())
+        .all()
+    )
+    assert len(events) == len(offsets_days)
+    for ev, offset in zip(events, offsets_days, strict=True):
+        ev.created_at = base + timedelta(days=offset)
+    db.get(Application, app_id).created_at = base
+    db.commit()
+    db.close()
+
+
+def test_stage_funnel_uses_highest_stage_reached(client):
+    # Reached interview via phone screen, then rejected.
+    a = _create(client, "A", "applied")
+    for status in ("phone_screen", "interview", "rejected"):
+        client.patch(f"/api/applications/{a['id']}", json={"status": status})
+    # Reached OA, then rejected.
+    b = _create(client, "B", "applied")
+    for status in ("online_assessment", "rejected"):
+        client.patch(f"/api/applications/{b['id']}", json={"status": status})
+    # Never heard back.
+    _create(client, "C", "applied")
+    # Accepted an offer.
+    d = _create(client, "D", "offer")
+    client.patch(f"/api/applications/{d['id']}", json={"status": "accepted"})
+    _create(client, "E", "saved")  # not submitted
+
+    data = client.get("/api/analytics").json()
+    funnel = {step["stage"]: step for step in data["stage_funnel"]}
+    assert [step["stage"] for step in data["stage_funnel"]] == [
+        "applied",
+        "online_assessment",
+        "phone_screen",
+        "interview",
+        "offer",
+        "accepted",
+    ]
+    assert {k: v["count"] for k, v in funnel.items()} == {
+        "applied": 4,
+        "online_assessment": 3,
+        "phone_screen": 2,
+        "interview": 2,
+        "offer": 1,
+        "accepted": 1,
+    }
+    assert funnel["applied"]["conversion"] is None
+    assert funnel["applied"]["rate"] == 100.0
+    assert funnel["online_assessment"]["conversion"] == 75.0
+    assert funnel["phone_screen"]["conversion"] == round(100 * 2 / 3, 1)
+    assert funnel["interview"]["conversion"] == 100.0
+    assert funnel["offer"]["conversion"] == 50.0
+    assert funnel["offer"]["rate"] == 25.0
+    assert funnel["accepted"]["conversion"] == 100.0
+
+
+def test_time_in_stage_from_event_timestamps(client):
+    a = _create(client, "A", "applied")
+    for status in ("phone_screen", "interview", "rejected"):
+        client.patch(f"/api/applications/{a['id']}", json={"status": status})
+    _set_event_times(a["id"], [0, 3, 10, 12])
+
+    b = _create(client, "B", "applied")
+    client.patch(f"/api/applications/{b['id']}", json={"status": "phone_screen"})
+    _set_event_times(b["id"], [0, 5])
+
+    data = client.get("/api/analytics").json()
+    stages = {row["stage"]: row for row in data["time_in_stage"]}
+    assert stages["applied"] == {
+        "stage": "applied",
+        "label": "Applied",
+        "n": 2,
+        "median_days": 4.0,
+        "avg_days": 4.0,
+    }
+    # B is still in phone screen, so only A's completed stint counts.
+    assert stages["phone_screen"]["n"] == 1
+    assert stages["phone_screen"]["median_days"] == 7.0
+    assert stages["interview"]["median_days"] == 2.0
+    assert stages["offer"]["n"] == 0
+    assert stages["offer"]["median_days"] is None
+    assert data["median_days_to_response"] == 4.0
+    assert data["avg_days_to_response"] == 4.0
+
+
+def test_source_effectiveness_flags_low_samples(client):
+    for i in range(5):
+        _create(
+            client,
+            f"L{i}",
+            "interview" if i < 2 else "applied",
+            source="LinkedIn",
+        )
+    _create(client, "R", "offer", source="Referral")
+
+    data = client.get("/api/analytics").json()
+    assert data["source_min_sample"] == 5
+    rows = data["source_effectiveness"]
+    # Referral has better rates but n=1, so the adequate sample ranks first.
+    assert [row["source"] for row in rows] == ["LinkedIn", "Referral"]
+    assert rows[0]["submitted"] == 5
+    assert rows[0]["low_sample"] is False
+    assert rows[0]["interview_rate"] == 40.0
+    assert rows[1]["low_sample"] is True
+    assert rows[1]["offer_rate"] == 100.0
+    by_source = {row["source"]: row for row in data["by_source"]}
+    assert by_source["Referral"]["low_sample"] is True
+
+
+def test_salary_insights(client):
+    _create(client, "A", "applied", salary="$100k")
+    _create(client, "B", "applied", salary="$120k-$140k")
+    _create(client, "C", "applied", salary="$50/hr")
+    _create(client, "D", "applied", salary="Competitive")
+    _create(client, "E", "applied")
+
+    salary = client.get("/api/analytics").json()["salary"]
+    assert salary["parsed_count"] == 3
+    assert salary["unparseable_count"] == 1
+    assert salary["missing_count"] == 1
+    assert salary["median"] == 104_000  # $50/hr annualized
+    assert salary["min"] == 100_000
+    assert salary["max"] == 130_000
+    assert salary["distribution"] == [
+        {"min": 100_000, "max": 125_000, "count": 2},
+        {"min": 125_000, "max": 150_000, "count": 1},
+    ]
+
+
+def test_analytics_date_range_filter(client):
+    from datetime import datetime, timedelta
+
+    old = (datetime.now() - timedelta(days=200)).isoformat()
+    _create(client, "Old", "interview", date_applied=old)
+    _create(client, "New", "applied")
+
+    everything = client.get("/api/analytics").json()
+    assert everything["range"] == "all"
+    assert everything["range_start"] is None
+    assert everything["total"] == 2
+
+    recent = client.get("/api/analytics?range=90d").json()
+    assert recent["range"] == "90d"
+    assert recent["range_start"] is not None
+    assert recent["total"] == 1
+    assert recent["interview_count"] == 0
+    assert recent["stage_funnel"][0]["count"] == 1
+
+    assert client.get("/api/analytics?range=365d").json()["total"] == 2
+    assert client.get("/api/analytics?range=7d").status_code == 422
+
+
+def test_analytics_new_fields_empty(client):
+    data = client.get("/api/analytics?range=30d").json()
+    assert data["total"] == 0
+    assert [step["count"] for step in data["stage_funnel"]] == [0] * 6
+    assert all(step["rate"] == 0.0 for step in data["stage_funnel"])
+    assert all(row["n"] == 0 for row in data["time_in_stage"])
+    assert data["median_days_to_response"] is None
+    assert data["source_effectiveness"] == []
+    assert data["salary"]["parsed_count"] == 0
+    assert data["salary"]["median"] is None
+    assert data["salary"]["distribution"] == []

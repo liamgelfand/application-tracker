@@ -1,14 +1,19 @@
 from __future__ import annotations
 
+import math
+import statistics
 from collections import Counter, defaultdict
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
+from itertools import pairwise
+from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..db import get_db
 from ..models import Application, ApplicationStatus, EventSource, StatusEvent
+from ..services.salary import parse_salary
 from ..services.status_inference import (
     looks_like_live_interview,
     looks_like_online_assessment,
@@ -57,6 +62,25 @@ REJECTION_STAGES = [
 ]
 
 
+# Stage-to-stage funnel, by highest stage reached.
+STAGE_FUNNEL = [
+    (ApplicationStatus.applied, "Applied"),
+    (ApplicationStatus.online_assessment, "Online assessment"),
+    (ApplicationStatus.phone_screen, "Phone screen"),
+    (ApplicationStatus.interview, "Interview"),
+    (ApplicationStatus.offer, "Offer"),
+    (ApplicationStatus.accepted, "Accepted"),
+]
+# Stages whose dwell time is measured (accepted is terminal).
+TIME_STAGES = STAGE_FUNNEL[:-1]
+
+# Sources with fewer submitted applications than this are flagged as low sample.
+SOURCE_MIN_SAMPLE = 5
+
+RANGE_DAYS = {"30d": 30, "90d": 90, "365d": 365, "all": None}
+AnalyticsRange = Literal["30d", "90d", "365d", "all"]
+
+
 def _pct(numerator: int, denominator: int) -> float:
     if denominator <= 0:
         return 0.0
@@ -67,6 +91,18 @@ def _avg(values: list[float]) -> float | None:
     if not values:
         return None
     return round(sum(values) / len(values), 1)
+
+
+def _median(values: list[float]) -> float | None:
+    if not values:
+        return None
+    return round(statistics.median(values), 1)
+
+
+def _naive_utc(value: datetime) -> datetime:
+    if value.tzinfo is not None:
+        return value.astimezone(UTC).replace(tzinfo=None)
+    return value
 
 
 def _effective_to_status(event: StatusEvent) -> ApplicationStatus | None:
@@ -144,6 +180,86 @@ def _days_to_first(
     return delta
 
 
+def _stage_durations(
+    events: list[StatusEvent],
+) -> list[tuple[ApplicationStatus, float]]:
+    """Days spent in each completed stage, from consecutive status events.
+
+    The current (still open) stage is excluded: it has no end timestamp yet.
+    """
+    timeline: list[tuple[ApplicationStatus, datetime]] = []
+    for ev in events:
+        status = _effective_to_status(ev)
+        if status is None or ev.created_at is None:
+            continue
+        if timeline and timeline[-1][0] == status:
+            continue
+        timeline.append((status, _naive_utc(ev.created_at)))
+    durations: list[tuple[ApplicationStatus, float]] = []
+    for (status, start), (_, end) in pairwise(timeline):
+        days = (end - start).total_seconds() / 86400
+        if days >= 0:
+            durations.append((status, days))
+    return durations
+
+
+def _salary_insights(apps: list[Application]) -> dict:
+    midpoints: list[float] = []
+    unparseable = 0
+    missing = 0
+    for a in apps:
+        if not a.salary or not a.salary.strip():
+            missing += 1
+            continue
+        parsed = parse_salary(a.salary)
+        if parsed is None:
+            unparseable += 1
+        else:
+            midpoints.append(parsed.midpoint)
+
+    result: dict = {
+        "parsed_count": len(midpoints),
+        "unparseable_count": unparseable,
+        "missing_count": missing,
+        "median": None,
+        "mean": None,
+        "min": None,
+        "max": None,
+        "p25": None,
+        "p75": None,
+        "distribution": [],
+    }
+    if not midpoints:
+        return result
+
+    midpoints.sort()
+    result.update(
+        median=round(statistics.median(midpoints)),
+        mean=round(statistics.fmean(midpoints)),
+        min=round(midpoints[0]),
+        max=round(midpoints[-1]),
+    )
+    if len(midpoints) >= 2:
+        q1, _, q3 = statistics.quantiles(midpoints, n=4, method="inclusive")
+        result.update(p25=round(q1), p75=round(q3))
+    else:
+        result.update(p25=result["min"], p75=result["max"])
+
+    # Fixed-width buckets aligned to round numbers; widen for large spreads.
+    spread = midpoints[-1] - midpoints[0]
+    width = 25_000 if spread <= 300_000 else 50_000 if spread <= 600_000 else 100_000
+    start = math.floor(midpoints[0] / width) * width
+    bucket_count = math.floor((midpoints[-1] - start) / width) + 1
+    counts = [0] * bucket_count
+    for value in midpoints:
+        counts[min(bucket_count - 1, int((value - start) // width))] += 1
+    result["distribution"] = [
+        {"min": start + i * width, "max": start + (i + 1) * width, "count": c}
+        for i, c in enumerate(counts)
+    ]
+    return result
+
+
 def _blank_label(value: str | None) -> str:
     if value is None:
         return "Unknown"
@@ -152,8 +268,24 @@ def _blank_label(value: str | None) -> str:
 
 
 @router.get("")
-def get_analytics(db: Session = Depends(get_db)) -> dict:
-    apps = db.execute(select(Application)).scalars().all()
+def get_analytics(
+    period: Annotated[AnalyticsRange, Query(alias="range")] = "all",
+    db: Session = Depends(get_db),
+) -> dict:
+    apps = list(db.execute(select(Application)).scalars().all())
+    # Date-range filter keys off when the application was submitted (or added).
+    days = RANGE_DAYS[period]
+    range_start: datetime | None = None
+    if days is not None:
+        range_start = datetime.now(UTC).replace(tzinfo=None) - timedelta(
+            days=days
+        )
+        apps = [
+            a
+            for a in apps
+            if (ref := a.date_applied or a.created_at) is not None
+            and _naive_utc(ref) >= range_start
+        ]
     total = len(apps)
 
     by_status = Counter(a.status.value for a in apps)
@@ -166,13 +298,19 @@ def get_analytics(db: Session = Depends(get_db)) -> dict:
     ghosted_count = sum(1 for a in submitted if a.status == ApplicationStatus.ghosted)
 
     events = (
-        db.execute(select(StatusEvent).order_by(StatusEvent.created_at.asc()))
+        db.execute(
+            select(StatusEvent).order_by(
+                StatusEvent.created_at.asc(), StatusEvent.id.asc()
+            )
+        )
         .scalars()
         .all()
     )
+    app_ids = {a.id for a in apps}
     events_by_app: dict[int, list[StatusEvent]] = defaultdict(list)
     for ev in events:
-        events_by_app[ev.application_id].append(ev)
+        if ev.application_id in app_ids:
+            events_by_app[ev.application_id].append(ev)
 
     # Rate metrics use the full status timeline so interview → rejected still
     # counts as an interview (and similarly for responses / offers).
@@ -242,6 +380,43 @@ def get_analytics(db: Session = Depends(get_db)) -> dict:
         },
     ]
 
+    # Stage-to-stage funnel: each submitted application counts toward every
+    # stage up to the highest one it reached, even if it was later rejected.
+    highest_rank_by_app: dict[int, int] = {}
+    for a in submitted:
+        highest = _highest_stage(ever_by_app[a.id])
+        highest_rank_by_app[a.id] = STAGE_RANK[highest] if highest else 1
+    stage_funnel = []
+    prev_count: int | None = None
+    for stage, label in STAGE_FUNNEL:
+        rank = STAGE_RANK[stage]
+        count = sum(1 for r in highest_rank_by_app.values() if r >= rank)
+        stage_funnel.append(
+            {
+                "stage": stage.value,
+                "label": label,
+                "count": count,
+                "rate": _pct(count, submitted_count),
+                "conversion": None if prev_count is None else _pct(count, prev_count),
+            }
+        )
+        prev_count = count
+
+    stage_days: dict[ApplicationStatus, list[float]] = defaultdict(list)
+    for a in submitted:
+        for stage, days_in in _stage_durations(events_by_app.get(a.id, [])):
+            stage_days[stage].append(days_in)
+    time_in_stage = [
+        {
+            "stage": stage.value,
+            "label": label,
+            "n": len(stage_days[stage]),
+            "median_days": _median(stage_days[stage]),
+            "avg_days": _avg(stage_days[stage]),
+        }
+        for stage, label in TIME_STAGES
+    ]
+
     rejection_counts = {s.value: 0 for s in REJECTION_STAGES}
     for a in submitted:
         if a.status != ApplicationStatus.rejected:
@@ -289,6 +464,20 @@ def get_analytics(db: Session = Depends(get_db)) -> dict:
             for label, group in source_groups.items()
         ),
         key=lambda row: (-row["submitted"], row["source"]),
+    )
+    for row in by_source:
+        row["low_sample"] = row["submitted"] < SOURCE_MIN_SAMPLE
+    # Best-performing sources first; low-sample sources sink to the bottom.
+    source_effectiveness = sorted(
+        by_source,
+        key=lambda row: (
+            row["low_sample"],
+            -row["response_rate"],
+            -row["interview_rate"],
+            -row["offer_rate"],
+            -row["submitted"],
+            row["source"],
+        ),
     )
     by_company = sorted(
         (
@@ -343,4 +532,12 @@ def get_analytics(db: Session = Depends(get_db)) -> dict:
         "by_source": by_source,
         "by_company": by_company,
         "over_time": over_time,
+        "range": period,
+        "range_start": range_start.isoformat() if range_start else None,
+        "median_days_to_response": _median(response_deltas),
+        "stage_funnel": stage_funnel,
+        "time_in_stage": time_in_stage,
+        "source_min_sample": SOURCE_MIN_SAMPLE,
+        "source_effectiveness": source_effectiveness,
+        "salary": _salary_insights(apps),
     }

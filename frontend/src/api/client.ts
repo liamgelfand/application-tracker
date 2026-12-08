@@ -1,5 +1,6 @@
 import type {
   Analytics,
+  AnalyticsRange,
   AppSettings,
   Application,
   ApplicationDetail,
@@ -113,7 +114,8 @@ export const api = {
     ),
 
   // Analytics
-  getAnalytics: () => request<Analytics>("/analytics"),
+  getAnalytics: (range: AnalyticsRange = "all") =>
+    request<Analytics>(range === "all" ? "/analytics" : `/analytics?range=${range}`),
 
   // Parse
   parseJob: (text: string) =>
