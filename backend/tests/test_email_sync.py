@@ -354,11 +354,12 @@ def test_uidvalidity_first_seen_is_recorded_without_reset(client, fake_inbox):
 
 
 def test_migration_adds_uid_validity_column(client):
-    from app.db import _migrate_sqlite_columns, engine
+    from app.db import engine, run_migrations
 
     with engine.begin() as conn:
         conn.exec_driver_sql("ALTER TABLE email_accounts DROP COLUMN uid_validity")
-    _migrate_sqlite_columns()
+        conn.exec_driver_sql("UPDATE alembic_version SET version_num = '0001_baseline'")
+    run_migrations()
     with engine.begin() as conn:
         cols = {r[1] for r in conn.exec_driver_sql("PRAGMA table_info(email_accounts)")}
     assert "uid_validity" in cols

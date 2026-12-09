@@ -89,13 +89,6 @@ def run_migrations(bind: Engine | None = None) -> None:
         config.attributes["connection"] = conn
         command.upgrade(config, "head")
 
-        rows = conn.exec_driver_sql("PRAGMA table_info(email_accounts)").fetchall()
-        cols = {r[1] for r in rows}
-        if "uid_validity" not in cols:
-            conn.exec_driver_sql(
-                "ALTER TABLE email_accounts ADD COLUMN uid_validity INTEGER"
-            )
-
 
 def _run_data_backfills() -> None:
     """Idempotent row updates that run once after schema migrations."""
