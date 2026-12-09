@@ -1,11 +1,18 @@
 from __future__ import annotations
 
+import logging
+import sys
 from collections.abc import Generator
+from pathlib import Path
 
-from sqlalchemy import create_engine, event
+from alembic import command
+from alembic.config import Config
+from sqlalchemy import Engine, create_engine, event, inspect
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from .config import settings
+
+logger = logging.getLogger(__name__)
 
 engine = create_engine(
     settings.db_url,
@@ -39,37 +46,48 @@ def get_db() -> Generator[Session, None, None]:
 
 
 def init_db() -> None:
-    # Import models so they are registered on the metadata before create_all.
+    # Import models so they are registered on the metadata (env.py, backfills).
     from . import models  # noqa: F401
 
-    Base.metadata.create_all(bind=engine)
-    _migrate_sqlite_columns()
+    run_migrations()
     _run_data_backfills()
 
 
-def _migrate_sqlite_columns() -> None:
-    """Add columns introduced after initial create_all (SQLite has no ALTER via ORM)."""
-    if not settings.db_url.startswith("sqlite"):
-        return
-    with engine.begin() as conn:
-        rows = conn.exec_driver_sql("PRAGMA table_info(applications)").fetchall()
-        cols = {r[1] for r in rows}
-        if "job_id" not in cols:
-            conn.exec_driver_sql(
-                "ALTER TABLE applications ADD COLUMN job_id VARCHAR(128)"
-            )
+def _resource_dir() -> Path:
+    """backend/ in a checkout; the unpacked bundle when frozen by PyInstaller."""
+    if getattr(sys, "frozen", False):
+        return Path(sys._MEIPASS)
+    return Path(__file__).resolve().parent.parent
 
-        if "follow_up_dismissed_at" not in cols:
-            conn.exec_driver_sql(
-                "ALTER TABLE applications ADD COLUMN follow_up_dismissed_at DATETIME"
-            )
 
-        rows = conn.exec_driver_sql("PRAGMA table_info(suggestions)").fetchall()
-        cols = {r[1] for r in rows}
-        if "email_date" not in cols:
-            conn.exec_driver_sql(
-                "ALTER TABLE suggestions ADD COLUMN email_date DATETIME"
-            )
+def alembic_config() -> Config:
+    """Alembic config whose paths don't depend on the current directory."""
+    base = _resource_dir()
+    ini = base / "alembic.ini"
+    config = Config(str(ini)) if ini.exists() else Config()
+    # Escape % so configparser interpolation leaves the path alone.
+    config.set_main_option(
+        "script_location", str(base / "alembic").replace("%", "%%")
+    )
+    return config
+
+
+def run_migrations(bind: Engine | None = None) -> None:
+    """Bring the database to the latest revision.
+
+    - Fresh database: the baseline creates every table, later revisions apply.
+    - Pre-Alembic database (tables but no alembic_version): the baseline only
+      adds whatever columns/indexes/tables are missing, then is recorded as
+      applied, so it ends up stamped at the baseline before newer revisions.
+    - Database at an older revision: the pending revisions apply.
+    """
+    config = alembic_config()
+    with (bind or engine).begin() as conn:
+        tables = set(inspect(conn).get_table_names())
+        if tables and "alembic_version" not in tables:
+            logger.info("Adopting pre-Alembic database at %s", conn.engine.url)
+        config.attributes["connection"] = conn
+        command.upgrade(config, "head")
 
         rows = conn.exec_driver_sql("PRAGMA table_info(email_accounts)").fetchall()
         cols = {r[1] for r in rows}
