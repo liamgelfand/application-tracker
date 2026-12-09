@@ -237,6 +237,36 @@ export interface AnalyticsGroupRow {
 
 export interface AnalyticsSourceRow extends AnalyticsGroupRow {
   source: string;
+  low_sample?: boolean;
+}
+
+export type AnalyticsRange = "30d" | "90d" | "365d" | "all";
+
+export interface AnalyticsStageTime {
+  stage: ApplicationStatus;
+  label: string;
+  n: number;
+  median_days: number | null;
+  avg_days: number | null;
+}
+
+export interface AnalyticsSalaryBucket {
+  min: number;
+  max: number;
+  count: number;
+}
+
+export interface AnalyticsSalary {
+  parsed_count: number;
+  unparseable_count: number;
+  missing_count: number;
+  median: number | null;
+  mean: number | null;
+  min: number | null;
+  max: number | null;
+  p25: number | null;
+  p75: number | null;
+  distribution: AnalyticsSalaryBucket[];
 }
 
 export interface AnalyticsCompanyRow extends AnalyticsGroupRow {
@@ -267,4 +297,12 @@ export interface Analytics {
   by_source: AnalyticsSourceRow[];
   by_company: AnalyticsCompanyRow[];
   over_time: { week: string; count: number }[];
+  range: AnalyticsRange;
+  range_start: string | null;
+  median_days_to_response: number | null;
+  stage_funnel: AnalyticsFunnelStep[];
+  time_in_stage: AnalyticsStageTime[];
+  source_min_sample: number;
+  source_effectiveness: AnalyticsSourceRow[];
+  salary: AnalyticsSalary | null;
 }

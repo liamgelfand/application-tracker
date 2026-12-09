@@ -1,10 +1,14 @@
-import { useQuery } from "@tanstack/react-query";
+import { useState } from "react";
+import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { api } from "../api/client";
 import type {
   Analytics,
   AnalyticsFunnelStep,
+  AnalyticsRange,
+  AnalyticsSalary,
   AnalyticsSourceRow,
   AnalyticsCompanyRow,
+  AnalyticsStageTime,
   ApplicationStatus,
 } from "../api/types";
 import { STATUSES, STATUS_COLORS, STATUS_LABELS } from "../lib/statuses";
@@ -29,6 +33,18 @@ function StatCard({
 
 function daysLabel(value: number | null): string {
   return value == null ? "—" : String(value);
+}
+
+export const RANGE_OPTIONS: { value: AnalyticsRange; label: string }[] = [
+  { value: "30d", label: "30 days" },
+  { value: "90d", label: "90 days" },
+  { value: "365d", label: "1 year" },
+  { value: "all", label: "All time" },
+];
+
+export function formatSalary(value: number): string {
+  if (value >= 1_000_000) return `$${(value / 1_000_000).toFixed(1)}M`;
+  return `$${Math.round(value / 1000)}k`;
 }
 
 function ofSubmitted(count: number, submitted: number): string {
@@ -60,9 +76,7 @@ function Funnel({
               />
             </div>
             <div className="funnel-rates">
-              {step.stage !== "submitted" && (
-                <span>{step.rate}% of submitted</span>
-              )}
+              {i > 0 && <span>{step.rate}% of submitted</span>}
               {prev && prev.count > 0 && step.conversion != null && (
                 <span className="funnel-conversion">
                   {step.conversion}% from {prev.label.toLowerCase()}
@@ -106,10 +120,19 @@ function RateTable({
             const label = labelKey === "source"
               ? (row as AnalyticsSourceRow).source
               : (row as AnalyticsCompanyRow).company;
+            const lowSample =
+              labelKey === "source" && (row as AnalyticsSourceRow).low_sample === true;
             return (
-              <tr key={label}>
+              <tr
+                key={label}
+                className={lowSample ? "muted" : undefined}
+                title={lowSample ? "Small sample — rates are not reliable yet" : undefined}
+              >
                 <td>{label}</td>
-                <td>{row.submitted}</td>
+                <td>
+                  {row.submitted}
+                  {lowSample && "*"}
+                </td>
                 <td>{row.response_rate}%</td>
                 <td>{row.oa_rate}%</td>
                 <td>{row.interview_rate}%</td>
@@ -120,6 +143,101 @@ function RateTable({
         </tbody>
       </table>
     </div>
+  );
+}
+
+function TimeInStageTable({ rows }: { rows: AnalyticsStageTime[] }) {
+  if (rows.every((row) => row.n === 0)) {
+    return (
+      <div className="muted" style={{ marginTop: 12 }}>
+        Not enough status history yet.
+      </div>
+    );
+  }
+  return (
+    <div className="analytics-table-wrap">
+      <table className="analytics-table">
+        <thead>
+          <tr>
+            <th>Stage</th>
+            <th>n</th>
+            <th>Median days</th>
+            <th>Avg. days</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((row) => (
+            <tr key={row.stage}>
+              <td>{row.label}</td>
+              <td>{row.n}</td>
+              <td>{daysLabel(row.median_days)}</td>
+              <td>{daysLabel(row.avg_days)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function SalaryInsights({ salary }: { salary: AnalyticsSalary }) {
+  const notes = [
+    salary.unparseable_count > 0 && `${salary.unparseable_count} unparseable`,
+    salary.missing_count > 0 && `${salary.missing_count} without a salary`,
+  ].filter(Boolean);
+  if (salary.parsed_count === 0 || salary.median == null) {
+    return (
+      <div className="muted" style={{ marginTop: 12 }}>
+        No parseable salaries yet{notes.length > 0 && ` (${notes.join(", ")})`}.
+      </div>
+    );
+  }
+  const maxBucket = Math.max(1, ...salary.distribution.map((b) => b.count));
+  return (
+    <>
+      <div className="stat-grid" style={{ marginTop: 14 }}>
+        <StatCard
+          label="Median"
+          value={formatSalary(salary.median)}
+          hint={`n = ${salary.parsed_count}`}
+        />
+        {salary.p25 != null && salary.p75 != null && (
+          <StatCard
+            label="Middle 50%"
+            value={`${formatSalary(salary.p25)}–${formatSalary(salary.p75)}`}
+          />
+        )}
+      </div>
+      <div className="stack" style={{ marginTop: 14, gap: 10 }}>
+        {salary.distribution.map((bucket) => {
+          const label = `${formatSalary(bucket.min)}–${formatSalary(bucket.max)}`;
+          return (
+            <div
+              className="bar-row"
+              key={bucket.min}
+              title={`${bucket.count} in ${label}`}
+            >
+              <div className="bar-label">{label}</div>
+              <div className="bar-track">
+                <div
+                  className="bar-fill"
+                  style={{
+                    width: `${(bucket.count / maxBucket) * 100}%`,
+                    background: "var(--primary)",
+                  }}
+                />
+              </div>
+              <div className="bar-value">{bucket.count}</div>
+            </div>
+          );
+        })}
+      </div>
+      {notes.length > 0 && (
+        <p className="muted stat-hint" style={{ marginTop: 10 }}>
+          Not included: {notes.join(", ")}.
+        </p>
+      )}
+    </>
   );
 }
 
@@ -141,14 +259,38 @@ function withDefaults(data: Analytics): Analytics {
     rejection_by_stage: data.rejection_by_stage ?? [],
     by_source: data.by_source ?? [],
     by_company: data.by_company ?? [],
+    median_days_to_response: data.median_days_to_response ?? null,
+    stage_funnel: data.stage_funnel ?? [],
+    time_in_stage: data.time_in_stage ?? [],
+    source_min_sample: data.source_min_sample ?? 0,
+    source_effectiveness: data.source_effectiveness ?? data.by_source ?? [],
+    salary: data.salary ?? null,
   };
 }
 
 export default function Analytics() {
+  const [range, setRange] = useState<AnalyticsRange>("all");
   const { data: raw, isLoading } = useQuery({
-    queryKey: ["analytics"],
-    queryFn: () => api.getAnalytics(),
+    queryKey: ["analytics", range],
+    queryFn: () => api.getAnalytics(range),
+    placeholderData: keepPreviousData,
   });
+
+  const rangeSelector = (
+    <div className="tabs" style={{ margin: 0 }} role="group" aria-label="Date range">
+      {RANGE_OPTIONS.map((option) => (
+        <button
+          key={option.value}
+          type="button"
+          className={`tab ${range === option.value ? "active" : ""}`}
+          aria-pressed={range === option.value}
+          onClick={() => setRange(option.value)}
+        >
+          {option.label}
+        </button>
+      ))}
+    </div>
+  );
 
   if (isLoading || !raw) return <div className="empty">Loading...</div>;
   const data = withDefaults(raw);
@@ -175,11 +317,14 @@ export default function Analytics() {
             actually reached, even after a later rejection.
           </p>
         </div>
+        {rangeSelector}
       </div>
 
       {data.total === 0 ? (
         <div className="empty">
-          No data yet. Add some applications to see your analytics.
+          {range === "all"
+            ? "No data yet. Add some applications to see your analytics."
+            : "No applications in this date range."}
         </div>
       ) : (
         <div className="stack">
@@ -241,6 +386,13 @@ export default function Analytics() {
                 value={daysLabel(data.avg_days_to_response)}
                 hint="First recruiter reply, OA, or rejection"
               />
+              {raw.median_days_to_response !== undefined && (
+                <StatCard
+                  label="Median days to response"
+                  value={daysLabel(data.median_days_to_response)}
+                  hint="Less skewed by slow outliers"
+                />
+              )}
               <StatCard
                 label="Avg. days to OA"
                 value={daysLabel(data.avg_days_to_oa)}
@@ -274,6 +426,28 @@ export default function Analytics() {
                 coding tests) are not counted as interviews.
               </p>
               <Funnel steps={data.funnel} submitted={data.submitted} />
+            </div>
+          )}
+
+          {data.stage_funnel.length > 0 && (
+            <div className="analytics-grid">
+              <div className="card">
+                <strong>Stage-to-stage funnel</strong>
+                <p className="muted stat-hint" style={{ marginTop: 4 }}>
+                  By furthest stage reached: an application that got to interview
+                  counts at every earlier stage too.
+                </p>
+                <Funnel steps={data.stage_funnel} submitted={data.submitted} />
+              </div>
+
+              <div className="card">
+                <strong>Time in stage</strong>
+                <p className="muted stat-hint" style={{ marginTop: 4 }}>
+                  Days between status changes. Stages still in progress are not
+                  counted.
+                </p>
+                <TimeInStageTable rows={data.time_in_stage} />
+              </div>
             </div>
           )}
 
@@ -355,16 +529,28 @@ export default function Analytics() {
               </div>
 
               <div className="card">
-                <strong>By source</strong>
+                <strong>Source effectiveness</strong>
                 <p className="muted stat-hint" style={{ marginTop: 4 }}>
-                  Where applications came from, with outcome rates.
+                  {data.source_min_sample > 0
+                    ? `Best response rate first. * fewer than ${data.source_min_sample} applications, ranked last.`
+                    : "Where applications came from, with outcome rates."}
                 </p>
                 <RateTable
-                  rows={data.by_source}
+                  rows={data.source_effectiveness}
                   labelKey="source"
                   labelHeader="Source"
                 />
               </div>
+            </div>
+          )}
+
+          {data.salary && (
+            <div className="card">
+              <strong>Salary</strong>
+              <p className="muted stat-hint" style={{ marginTop: 4 }}>
+                Annualized USD from the salary field (range midpoints; hourly × 2,080).
+              </p>
+              <SalaryInsights salary={data.salary} />
             </div>
           )}
 
