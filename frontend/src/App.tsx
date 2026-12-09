@@ -2,6 +2,7 @@ import { useEffect, useRef } from "react";
 import { NavLink, Route, Routes } from "react-router-dom";
 import { useQuery } from "@tanstack/react-query";
 import { api } from "./api/client";
+import { DIGEST_NOTIFIED_KEY, digestSummary, shouldNotifyDigest } from "./lib/digest";
 import Dashboard from "./pages/Dashboard";
 import AddApplication from "./pages/AddApplication";
 import ApplicationDetail from "./pages/ApplicationDetail";
@@ -78,6 +79,31 @@ function Sidebar() {
     }
     prevCount.current = pendingCount;
   }, [pendingCount]);
+
+  // Weekly digest as a desktop notification, at most once every 7 days.
+  const { data: digest } = useQuery({
+    queryKey: ["digest"],
+    queryFn: () => api.getDigest(),
+    refetchInterval: 3600000,
+  });
+  useEffect(() => {
+    if (
+      !digest ||
+      typeof Notification === "undefined" ||
+      Notification.permission !== "granted"
+    ) {
+      return;
+    }
+    const now = Date.now();
+    const last = localStorage.getItem(DIGEST_NOTIFIED_KEY);
+    if (last && !shouldNotifyDigest(last, now)) return;
+    if (last) {
+      new Notification("Your week in job applications", {
+        body: digestSummary(digest),
+      });
+    }
+    localStorage.setItem(DIGEST_NOTIFIED_KEY, new Date(now).toISOString());
+  }, [digest]);
 
   return (
     <aside className="sidebar">

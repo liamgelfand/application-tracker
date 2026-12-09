@@ -16,6 +16,7 @@ from .api import (
     analytics,
     applications,
     backup,
+    digest,
     emails,
     parse,
     settings,
@@ -85,6 +86,7 @@ app.add_middleware(
 
 app.include_router(applications.router)
 app.include_router(analytics.router)
+app.include_router(digest.router)
 app.include_router(parse.router)
 app.include_router(emails.router)
 app.include_router(suggestions.router)

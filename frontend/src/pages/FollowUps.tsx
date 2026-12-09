@@ -1,15 +1,16 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate } from "react-router-dom";
 import { api } from "../api/client";
-import type { Application } from "../api/types";
+import type { Application, ApplicationStatus } from "../api/types";
 import { STATUS_LABELS } from "../lib/statuses";
 import StatusBadge from "../components/StatusBadge";
 
-function daysSince(iso: string): number {
-  const then = new Date(iso).getTime();
-  const ms = Date.now() - then;
-  return Math.max(0, Math.floor(ms / (1000 * 60 * 60 * 24)));
-}
+const FOLLOW_UP_STAGES: ApplicationStatus[] = [
+  "applied",
+  "online_assessment",
+  "phone_screen",
+  "interview",
+];
 
 export default function FollowUps() {
   const navigate = useNavigate();
@@ -30,6 +31,7 @@ export default function FollowUps() {
     queryClient.invalidateQueries({ queryKey: ["reminders"] });
     queryClient.invalidateQueries({ queryKey: ["applications"] });
     queryClient.invalidateQueries({ queryKey: ["analytics"] });
+    queryClient.invalidateQueries({ queryKey: ["digest"] });
   };
 
   const ghostOne = useMutation({
@@ -52,7 +54,11 @@ export default function FollowUps() {
     onSuccess: invalidate,
   });
 
-  const threshold = settings?.follow_up_days ?? 14;
+  const fallback = settings?.follow_up_days ?? 14;
+  const overrides = settings?.follow_up_days_by_status ?? {};
+  const windows = FOLLOW_UP_STAGES.map(
+    (s) => `${STATUS_LABELS[s]} ${overrides[s] ?? fallback}d`
+  ).join(" · ");
 
   return (
     <div>
@@ -60,8 +66,8 @@ export default function FollowUps() {
         <div>
           <h1 className="page-title">Follow-ups</h1>
           <p className="subtitle">
-            Applications in Applied / Online Assessment / Phone Screen /
-            Interview with no update for {threshold}+ days.
+            Applications with no update past their stage's reminder window
+            ({windows}).
           </p>
         </div>
         {reminders.length > 0 && (
@@ -103,6 +109,7 @@ export default function FollowUps() {
                 <th>Status</th>
                 <th>Last update</th>
                 <th>Quiet for</th>
+                <th>Window</th>
                 <th></th>
               </tr>
             </thead>
@@ -124,7 +131,8 @@ export default function FollowUps() {
                   <td className="muted">
                     {new Date(app.updated_at).toLocaleDateString()}
                   </td>
-                  <td className="muted">{daysSince(app.updated_at)} days</td>
+                  <td className="muted">{app.days_waiting} days</td>
+                  <td className="muted">{app.threshold_days} days</td>
                   <td style={{ textAlign: "right", whiteSpace: "nowrap" }}>
                     <button
                       className="btn-secondary"

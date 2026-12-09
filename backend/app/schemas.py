@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime
+from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -68,6 +69,13 @@ class ApplicationOut(ApplicationBase):
     id: int
     created_at: datetime
     updated_at: datetime
+
+
+class FollowUpReminderOut(ApplicationOut):
+    """A follow-up reminder: the application plus why it is due."""
+
+    days_waiting: int
+    threshold_days: int
 
 
 class EmailActivityOut(BaseModel):
@@ -271,6 +279,13 @@ class SettingsOut(BaseModel):
             ApplicationStatus.ghosted,
         ]
     )
+    # Only stages the user set explicitly; missing stages use follow_up_days.
+    follow_up_days_by_status: dict[ApplicationStatus, int] = Field(default_factory=dict)
+    auto_ghost_enabled: bool = False
+    auto_ghost_days: int = 45
+
+
+Days = Annotated[int, Field(ge=1, le=365)]
 
 
 class SettingsUpdate(BaseModel):
@@ -279,6 +294,36 @@ class SettingsUpdate(BaseModel):
     min_suggestion_confidence: int | None = None
     follow_up_days: int | None = None
     hidden_board_statuses: list[ApplicationStatus] | None = None
+    # Merged into the stored values; a null value clears that stage's override.
+    follow_up_days_by_status: dict[ApplicationStatus, Days | None] | None = None
+    auto_ghost_enabled: bool | None = None
+    auto_ghost_days: Days | None = None
+
+
+# ---------- Weekly digest ----------
+class DigestChangeOut(BaseModel):
+    application_id: int
+    company: str
+    title: str
+    from_status: ApplicationStatus | None = None
+    to_status: ApplicationStatus | None = None
+    source: EventSource
+    created_at: datetime
+
+
+class DigestOut(BaseModel):
+    period_start: datetime
+    period_end: datetime
+    new_applications: int
+    status_changes: int
+    online_assessments: int
+    phone_screens: int
+    interviews: int
+    offers: int
+    newly_ghosted: int
+    pending_review: int
+    follow_ups_due: int
+    recent_changes: list[DigestChangeOut]
 
 
 class SyncProgressOut(BaseModel):

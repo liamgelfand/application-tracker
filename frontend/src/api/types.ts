@@ -28,6 +28,12 @@ export interface Application {
   updated_at: string;
 }
 
+export interface FollowUpReminder extends Application {
+  days_waiting: number;
+  /** The follow-up window (days) for this application's stage. */
+  threshold_days: number;
+}
+
 export interface DuplicateGroup {
   company: string;
   reason: string;
@@ -134,6 +140,42 @@ export interface AppSettings {
   min_suggestion_confidence: number;
   follow_up_days: number;
   hidden_board_statuses: ApplicationStatus[];
+  /** Explicit per-stage windows; stages left out use follow_up_days. */
+  follow_up_days_by_status: Partial<Record<ApplicationStatus, number>>;
+  auto_ghost_enabled: boolean;
+  auto_ghost_days: number;
+}
+
+export type AppSettingsUpdate = Partial<
+  Omit<AppSettings, "follow_up_days_by_status">
+> & {
+  /** Merged server-side; null clears a stage back to follow_up_days. */
+  follow_up_days_by_status?: Partial<Record<ApplicationStatus, number | null>>;
+};
+
+export interface DigestChange {
+  application_id: number;
+  company: string;
+  title: string;
+  from_status: ApplicationStatus | null;
+  to_status: ApplicationStatus | null;
+  source: "manual" | "email" | "system";
+  created_at: string;
+}
+
+export interface Digest {
+  period_start: string;
+  period_end: string;
+  new_applications: number;
+  status_changes: number;
+  online_assessments: number;
+  phone_screens: number;
+  interviews: number;
+  offers: number;
+  newly_ghosted: number;
+  pending_review: number;
+  follow_ups_due: number;
+  recent_changes: DigestChange[];
 }
 
 export interface SyncProgress {

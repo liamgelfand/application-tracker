@@ -1,7 +1,13 @@
 import { useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api/client";
-import type { ApplicationStatus, EmailAccount, LLMProvider } from "../api/types";
+import type {
+  AppSettings,
+  AppSettingsUpdate,
+  ApplicationStatus,
+  EmailAccount,
+  LLMProvider,
+} from "../api/types";
 import { DEFAULT_HIDDEN_BOARD_STATUSES, STATUSES, STATUS_COLORS, STATUS_LABELS } from "../lib/statuses";
 import Modal from "../components/Modal";
 
@@ -530,6 +536,112 @@ function BackupCard() {
   );
 }
 
+const FOLLOW_UP_STAGES: ApplicationStatus[] = [
+  "applied",
+  "online_assessment",
+  "phone_screen",
+  "interview",
+];
+const STAGE_DAY_OPTIONS = [3, 5, 7, 10, 14, 21, 30, 45, 60];
+const GHOST_DAY_OPTIONS = [21, 30, 45, 60, 90, 120];
+
+/** Preset choices plus the saved value when it isn't one of them. */
+function withCurrent(options: number[], current: number | undefined): number[] {
+  return current === undefined || options.includes(current)
+    ? options
+    : [...options, current].sort((a, b) => a - b);
+}
+
+export function FollowUpSettings({ settings }: { settings: AppSettings | undefined }) {
+  const queryClient = useQueryClient();
+  const save = useMutation({
+    mutationFn: (data: AppSettingsUpdate) => api.updateSettings(data),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["settings"] });
+      queryClient.invalidateQueries({ queryKey: ["reminders"] });
+      queryClient.invalidateQueries({ queryKey: ["digest"] });
+    },
+  });
+  const fallback = settings?.follow_up_days ?? 14;
+  const overrides = settings?.follow_up_days_by_status ?? {};
+  const ghostDays = settings?.auto_ghost_days ?? 45;
+
+  return (
+    <>
+      <div style={{ marginTop: 18 }}>
+        <div>Per-stage reminder windows</div>
+        <p className="muted" style={{ margin: "4px 0 8px", fontSize: 13 }}>
+          Later stages often deserve a shorter wait. Stages left on Default use
+          the window above.
+        </p>
+        {FOLLOW_UP_STAGES.map((stage) => (
+          <div className="flex-between" key={stage} style={{ marginTop: 6 }}>
+            <label htmlFor={`follow-up-${stage}`} style={{ fontSize: 13 }}>
+              {STATUS_LABELS[stage]}
+            </label>
+            <select
+              id={`follow-up-${stage}`}
+              style={{ maxWidth: 180 }}
+              value={overrides[stage] ?? ""}
+              onChange={(e) =>
+                save.mutate({
+                  follow_up_days_by_status: {
+                    [stage]: e.target.value === "" ? null : Number(e.target.value),
+                  },
+                })
+              }
+            >
+              <option value="">Default ({fallback} days)</option>
+              {withCurrent(STAGE_DAY_OPTIONS, overrides[stage]).map((v) => (
+                <option key={v} value={v}>
+                  {v} days
+                </option>
+              ))}
+            </select>
+          </div>
+        ))}
+      </div>
+      <div className="flex-between" style={{ marginTop: 18 }}>
+        <div>
+          <div>Auto-mark as Ghosted</div>
+          <p className="muted" style={{ margin: "4px 0 0", fontSize: 13 }}>
+            Once a day, move Applied / Online Assessment / Phone Screen /
+            Interview apps with no events or emails for this long to Ghosted.
+            Dismissed follow-ups are skipped. Undo by setting the status back.
+          </p>
+        </div>
+        <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
+          <select
+            aria-label="Days of silence before ghosting"
+            style={{ maxWidth: 140 }}
+            value={ghostDays}
+            onChange={(e) => save.mutate({ auto_ghost_days: Number(e.target.value) })}
+          >
+            {withCurrent(GHOST_DAY_OPTIONS, ghostDays).map((v) => (
+              <option key={v} value={v}>
+                {v} days
+              </option>
+            ))}
+          </select>
+          <label className="switch-row">
+            <input
+              type="checkbox"
+              aria-label="Auto-mark as Ghosted"
+              checked={settings?.auto_ghost_enabled ?? false}
+              onChange={(e) => save.mutate({ auto_ghost_enabled: e.target.checked })}
+            />
+          </label>
+        </div>
+      </div>
+      {save.error && (
+        <div className="alert alert-error" style={{ marginTop: 10 }}>
+          {(save.error as Error).message}
+        </div>
+      )}
+    </>
+  );
+}
+
 export default function Settings() {
   const queryClient = useQueryClient();
   const [showProviderModal, setShowProviderModal] = useState(false);
@@ -949,7 +1061,8 @@ export default function Settings() {
             <div>Follow-up reminder after</div>
             <p className="muted" style={{ margin: "4px 0 0", fontSize: 13 }}>
               Highlight Applied / Online Assessment / Phone Screen / Interview
-              apps with no update for this many days.
+              apps with no update for this many days, unless a stage has its
+              own window below.
             </p>
           </div>
           <select
@@ -964,6 +1077,7 @@ export default function Settings() {
             ))}
           </select>
         </div>
+        <FollowUpSettings settings={settings} />
       </div>
 
       <UpdatesCard />

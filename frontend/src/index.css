@@ -695,3 +695,14 @@ tr.row-selected td {
   background: var(--danger-dim);
   border-color: rgba(244, 63, 94, 0.35);
 }
+
+/* ─── Weekly digest ──────────────────────────────────────────── */
+.digest-stats { display: flex; flex-wrap: wrap; gap: 6px 22px; }
+.digest-stat { display: flex; align-items: baseline; gap: 6px; font-size: 13px; }
+.digest-value {
+  font-size: 20px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+.digest-changes { margin: 10px 0 0; padding-left: 18px; font-size: 13px; }
+.digest-changes li { margin: 2px 0; }

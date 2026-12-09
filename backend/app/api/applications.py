@@ -4,7 +4,7 @@ import csv
 import io
 import json
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from fastapi.responses import Response
@@ -32,11 +32,12 @@ from ..schemas import (
     DuplicateGroupOut,
     DuplicatePairIn,
     EmailActivityOut,
+    FollowUpReminderOut,
     MergeApplicationsIn,
     MessageOut,
     StatusEventOut,
 )
-from ..services.settings_service import get_follow_up_days
+from ..services.follow_ups import due_follow_ups
 from ..services.suggestion_service import is_placeholder_title, normalize_label
 
 router = APIRouter(prefix="/api/applications", tags=["applications"])
@@ -162,14 +163,6 @@ def _coerce_date(value: str | None) -> datetime | None:
     return None
 
 
-_FOLLOW_UP_STATUSES = {
-    ApplicationStatus.applied,
-    ApplicationStatus.online_assessment,
-    ApplicationStatus.phone_screen,
-    ApplicationStatus.interview,
-}
-
-
 def _normalize_company(text: str) -> str:
     text = text.lower()
     text = re.sub(r"[^a-z0-9 ]", "", text)
@@ -279,29 +272,19 @@ def _detail_out(db: Session, app: Application) -> ApplicationDetailOut:
     )
 
 
-@router.get("/reminders", response_model=list[ApplicationOut])
-def list_follow_up_reminders(db: Session = Depends(get_db)) -> list[Application]:
-    """Applications awaiting a reply longer than the configured follow-up window."""
-    days = get_follow_up_days(db)
-    cutoff = datetime.now(timezone.utc) - timedelta(days=days)
-    apps = db.execute(
-        select(Application)
-        .where(Application.status.in_(_FOLLOW_UP_STATUSES))
-        .order_by(Application.updated_at.asc())
-    ).scalars().all()
-    due: list[Application] = []
-    for app in apps:
-        updated = app.updated_at
-        if updated is None:
-            continue
-        if updated.tzinfo is None:
-            updated = updated.replace(tzinfo=timezone.utc)
-        if updated > cutoff:
-            continue
-        if app.follow_up_dismissed_at == app.updated_at:
-            continue
-        due.append(app)
-    return due
+@router.get("/reminders", response_model=list[FollowUpReminderOut])
+def list_follow_up_reminders(db: Session = Depends(get_db)) -> list[FollowUpReminderOut]:
+    """Applications awaiting a reply longer than their stage's follow-up window."""
+    return [
+        FollowUpReminderOut.model_validate(
+            {
+                **ApplicationOut.model_validate(app).model_dump(),
+                "days_waiting": days,
+                "threshold_days": threshold,
+            }
+        )
+        for app, days, threshold in due_follow_ups(db)
+    ]
 
 
 @router.post("/{app_id}/dismiss-follow-up", response_model=MessageOut)

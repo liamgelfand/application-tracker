@@ -22,12 +22,18 @@ from ..scheduler import reschedule as reschedule_poller
 from ..services.llm.service import test_llm_connection
 from ..services.settings_service import (
     get_auto_apply,
+    get_auto_ghost_days,
+    get_auto_ghost_enabled,
     get_follow_up_days,
+    get_follow_up_overrides,
     get_hidden_board_statuses,
     get_min_confidence,
     get_poll_interval,
     set_auto_apply,
+    set_auto_ghost_days,
+    set_auto_ghost_enabled,
     set_follow_up_days,
+    set_follow_up_overrides,
     set_hidden_board_statuses,
     set_min_confidence,
     set_poll_interval,
@@ -59,6 +65,9 @@ def _settings_out(db: Session) -> SettingsOut:
         min_suggestion_confidence=get_min_confidence(db),
         follow_up_days=get_follow_up_days(db),
         hidden_board_statuses=get_hidden_board_statuses(db),
+        follow_up_days_by_status=get_follow_up_overrides(db),
+        auto_ghost_enabled=get_auto_ghost_enabled(db),
+        auto_ghost_days=get_auto_ghost_days(db),
     )
 
 
@@ -71,6 +80,12 @@ def get_settings(db: Session = Depends(get_db)) -> SettingsOut:
 def update_settings(
     payload: SettingsUpdate, db: Session = Depends(get_db)
 ) -> SettingsOut:
+    # First, so a rejected stage doesn't leave the other fields half-saved.
+    if payload.follow_up_days_by_status is not None:
+        try:
+            set_follow_up_overrides(db, payload.follow_up_days_by_status)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
     if payload.auto_apply_suggestions is not None:
         set_auto_apply(db, payload.auto_apply_suggestions)
     if payload.email_poll_interval_seconds is not None:
@@ -83,6 +98,10 @@ def update_settings(
         set_min_confidence(db, payload.min_suggestion_confidence)
     if payload.follow_up_days is not None:
         set_follow_up_days(db, payload.follow_up_days)
+    if payload.auto_ghost_days is not None:
+        set_auto_ghost_days(db, payload.auto_ghost_days)
+    if payload.auto_ghost_enabled is not None:
+        set_auto_ghost_enabled(db, payload.auto_ghost_enabled)
     if payload.hidden_board_statuses is not None:
         try:
             set_hidden_board_statuses(db, payload.hidden_board_statuses)
