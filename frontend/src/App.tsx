@@ -10,6 +10,7 @@ import Analytics from "./pages/Analytics";
 import ReviewQueue from "./pages/ReviewQueue";
 import FollowUps from "./pages/FollowUps";
 import Settings from "./pages/Settings";
+import CommandPalette from "./components/CommandPalette";
 
 function SyncToast() {
   const { data: progress } = useQuery({
@@ -108,6 +109,9 @@ function Sidebar() {
       </NavLink>
 
       <div className="spacer" />
+      <div className="muted" style={{ fontSize: 11, padding: "0 12px" }}>
+        Ctrl/⌘ K for commands
+      </div>
     </aside>
   );
 }
@@ -116,6 +120,7 @@ export default function App() {
   return (
     <div className="app-shell">
       <Sidebar />
+      <CommandPalette />
       <main className="content">
         <SyncToast />
         <Routes>

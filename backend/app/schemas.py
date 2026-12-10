@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import re
 from datetime import datetime
+from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from .models import (
     ApplicationStatus,
@@ -22,6 +24,143 @@ class StatusEventOut(BaseModel):
     note: str | None = None
     source: EventSource
     created_at: datetime
+
+
+# ---------- Tags ----------
+_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+
+
+def _clean_tag_name(value: str) -> str:
+    value = " ".join(value.split())
+    if not value:
+        raise ValueError("Tag name cannot be empty")
+    return value
+
+
+def _check_color(value: str | None) -> str | None:
+    if value is not None and not _COLOR_RE.match(value):
+        raise ValueError("Color must look like #rrggbb")
+    return value.lower() if value else value
+
+
+class TagCreate(BaseModel):
+    name: str = Field(..., max_length=50)
+    color: str | None = None
+
+    _name = field_validator("name")(_clean_tag_name)
+    _color = field_validator("color")(_check_color)
+
+
+class TagUpdate(BaseModel):
+    name: str | None = Field(None, max_length=50)
+    color: str | None = None
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, v: str | None) -> str | None:
+        return None if v is None else _clean_tag_name(v)
+
+    _color = field_validator("color")(_check_color)
+
+    @model_validator(mode="after")
+    def _no_null_name(self) -> "TagUpdate":
+        # A name is required, so an explicit null must not clear it.
+        if "name" in self.model_fields_set and self.name is None:
+            raise ValueError("name cannot be null")
+        return self
+
+
+class TagOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+    color: str | None = None
+
+
+class TagWithCountOut(TagOut):
+    application_count: int = 0
+
+
+class ApplicationTagsIn(BaseModel):
+    tag_ids: list[int] = Field(default_factory=list, max_length=50)
+
+
+# ---------- Saved views ----------
+class SavedViewConfig(BaseModel):
+    """The list state a view restores. Unknown keys are rejected."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    status: ApplicationStatus | None = None
+    search: str = Field("", max_length=200)
+    tag_ids: list[int] = Field(default_factory=list, max_length=20)
+    sort: Literal["updated", "created", "company", "title", "status", "date_applied"] = (
+        "updated"
+    )
+    direction: Literal["asc", "desc"] = "desc"
+
+
+def _clean_view_name(value: str) -> str:
+    value = " ".join(value.split())
+    if not value:
+        raise ValueError("View name cannot be empty")
+    return value
+
+
+class SavedViewCreate(BaseModel):
+    name: str = Field(..., max_length=80)
+    config: SavedViewConfig
+
+    _name = field_validator("name")(_clean_view_name)
+
+
+class SavedViewUpdate(BaseModel):
+    name: str | None = Field(None, max_length=80)
+    config: SavedViewConfig | None = None
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, v: str | None) -> str | None:
+        return None if v is None else _clean_view_name(v)
+
+    @model_validator(mode="after")
+    def _no_nulls(self) -> "SavedViewUpdate":
+        for field in ("name", "config"):
+            if field in self.model_fields_set and getattr(self, field) is None:
+                raise ValueError(f"{field} cannot be null")
+        return self
+
+
+class SavedViewOut(BaseModel):
+    id: int
+    name: str
+    config: SavedViewConfig
+    created_at: datetime
+
+
+# ---------- Bulk edit ----------
+BULK_MAX_IDS = 200
+
+
+class BulkEditIn(BaseModel):
+    ids: list[int] = Field(..., min_length=1, max_length=BULK_MAX_IDS)
+    action: Literal["set_status", "add_tags", "remove_tags", "delete"]
+    status: ApplicationStatus | None = None
+    tag_ids: list[int] = Field(default_factory=list, max_length=50)
+
+    @model_validator(mode="after")
+    def _check_action(self) -> "BulkEditIn":
+        if self.action == "set_status" and self.status is None:
+            raise ValueError("status is required for set_status")
+        if self.action in ("add_tags", "remove_tags") and not self.tag_ids:
+            raise ValueError("tag_ids is required for tag actions")
+        return self
+
+
+class BulkEditOut(BaseModel):
+    affected: int
+    message: str
 
 
 # ---------- Applications ----------
@@ -66,6 +205,7 @@ class ApplicationOut(ApplicationBase):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
+    tags: list[TagOut] = []
     created_at: datetime
     updated_at: datetime
 

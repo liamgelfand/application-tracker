@@ -695,3 +695,61 @@ tr.row-selected td {
   background: var(--danger-dim);
   border-color: rgba(244, 63, 94, 0.35);
 }
+
+/* ─── Tags, bulk edit, saved views, command palette ──────────── */
+.tag-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 8px;
+  border-radius: 3px;
+  font-size: 11px;
+  font-weight: 500;
+  border: 1px solid var(--tag-color, var(--border-strong));
+  color: var(--text);
+  background: var(--bg);
+}
+.tag-chip button {
+  background: none;
+  border: 0;
+  padding: 0;
+  color: var(--text-muted);
+  cursor: pointer;
+  line-height: 1;
+}
+.tag-row { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 6px; }
+.bulk-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  padding: 8px 12px;
+  margin-bottom: 14px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--bg-card);
+}
+.views-bar { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin-bottom: 12px; }
+.view-pill.active { border-color: var(--primary); color: var(--text); }
+.palette-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.55);
+  display: flex;
+  justify-content: center;
+  align-items: flex-start;
+  padding-top: 14vh;
+  z-index: 100;
+}
+.palette {
+  width: min(560px, 92vw);
+  background: var(--bg-card);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  overflow: hidden;
+}
+.palette input { width: 100%; border: 0; border-bottom: 1px solid var(--border); border-radius: 0; padding: 12px 14px; }
+.palette-list { list-style: none; margin: 0; padding: 4px; max-height: 50vh; overflow-y: auto; }
+.palette-item { display: flex; justify-content: space-between; gap: 12px; padding: 8px 10px; border-radius: var(--radius); cursor: pointer; }
+.palette-item[aria-selected="true"] { background: var(--bg-hover); }
+.palette-group { color: var(--text-subtle); font-size: 11px; padding: 6px 10px 2px; text-transform: uppercase; }

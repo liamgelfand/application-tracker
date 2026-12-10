@@ -5,11 +5,17 @@ import { api } from "../api/client";
 import type {
   Application,
   ApplicationStatus,
+  BulkEditPayload,
   DismissedDuplicate,
   DuplicateGroup,
+  SavedViewConfig,
 } from "../api/types";
 import { STATUSES, STATUS_COLORS, STATUS_LABELS, DEFAULT_HIDDEN_BOARD_STATUSES } from "../lib/statuses";
 import StatusBadge from "../components/StatusBadge";
+import { TagChips } from "../components/TagChip";
+import BulkBar from "../components/BulkBar";
+import ViewsBar from "../components/ViewsBar";
+import { DEFAULT_VIEW_CONFIG, SORT_LABELS, sortApplications } from "../lib/views";
 
 type View = "board" | "table";
 
@@ -36,6 +42,7 @@ function AppCard({
 }: {
   app: Application;
   onDragStart: (id: number) => void;
+  /** True while picking cards (merge or bulk select); disables drag/navigate. */
   mergeMode: boolean;
   selected: boolean;
   onSelect: (id: number) => void;
@@ -60,7 +67,7 @@ function AppCard({
     >
       {mergeMode && (
         <div className="muted" style={{ fontSize: 11, marginBottom: 4 }}>
-          {selected ? "Selected for merge" : "Click to select"}
+          {selected ? "Selected" : "Click to select"}
         </div>
       )}
       <h4>{app.title}</h4>
@@ -70,6 +77,7 @@ function AppCard({
           {[app.location, app.salary].filter(Boolean).join(" · ")}
         </div>
       )}
+      <TagChips tags={app.tags} />
       {(age !== null || stale) && (
         <div className="app-card-foot">
           {stale ? (
@@ -304,7 +312,12 @@ function DuplicateBanner() {
 
 export default function Dashboard() {
   const [view, setView] = useState<View>("board");
-  const [search, setSearch] = useState("");
+  const [filters, setFilters] = useState<SavedViewConfig>(DEFAULT_VIEW_CONFIG);
+  const { search, status: statusFilter, tag_ids: tagIds, sort, direction } = filters;
+  const patchFilters = (patch: Partial<SavedViewConfig>) =>
+    setFilters((f) => ({ ...f, ...patch }));
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<number[]>([]);
   const [mergeMode, setMergeMode] = useState(false);
   const [mergePick, setMergePick] = useState<number[]>([]);
   const navigate = useNavigate();
@@ -330,8 +343,32 @@ export default function Dashboard() {
   const [importMsg, setImportMsg] = useState<string | null>(null);
 
   const { data: apps = [], isLoading } = useQuery({
-    queryKey: ["applications", search],
-    queryFn: () => api.listApplications({ search: search || undefined }),
+    queryKey: ["applications", search, statusFilter, tagIds],
+    queryFn: () =>
+      api.listApplications({
+        search: search || undefined,
+        status: statusFilter ?? undefined,
+        tagIds,
+      }),
+  });
+
+  const { data: allTags = [] } = useQuery({
+    queryKey: ["tags"],
+    queryFn: () => api.listTags(),
+  });
+
+  const bulkMutation = useMutation({
+    mutationFn: (payload: BulkEditPayload) => api.bulkEdit(payload),
+    onSuccess: (res) => {
+      setImportMsg(res.message);
+      setSelectedIds([]);
+      setSelectMode(false);
+      queryClient.invalidateQueries({ queryKey: ["applications"] });
+      queryClient.invalidateQueries({ queryKey: ["tags"] });
+      queryClient.invalidateQueries({ queryKey: ["analytics"] });
+      queryClient.invalidateQueries({ queryKey: ["reminders"] });
+    },
+    onError: (e: Error) => setImportMsg(e.message),
   });
 
   const { data: reminders = [] } = useQuery({
@@ -403,12 +440,27 @@ export default function Dashboard() {
     e.target.value = "";
   };
 
-  const visibleApps = apps.filter((a) => !hiddenStatuses.includes(a.status));
+  const visibleApps = sortApplications(
+    apps.filter((a) => !hiddenStatuses.includes(a.status)),
+    sort,
+    direction
+  );
 
   const boardStatuses = STATUSES.filter((s) => !hiddenStatuses.includes(s));
 
   const byStatus = (status: string) =>
     visibleApps.filter((a) => a.status === status);
+
+  const picking = mergeMode || selectMode;
+  const onSelectCard = (id: number) => {
+    if (selectMode) {
+      setSelectedIds((prev) =>
+        prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+      );
+    } else {
+      onMergeSelect(id);
+    }
+  };
 
   const onMergeSelect = (id: number) => {
     setMergePick((prev) => {
@@ -503,10 +555,23 @@ export default function Dashboard() {
             onChange={onImportFile}
           />
           <button
+            className={selectMode ? "btn-primary" : "btn-secondary"}
+            onClick={() => {
+              setSelectMode((m) => !m);
+              setSelectedIds([]);
+              setMergeMode(false);
+              setMergePick([]);
+            }}
+          >
+            {selectMode ? "Cancel select" : "Select"}
+          </button>
+          <button
             className={mergeMode ? "btn-primary" : "btn-secondary"}
             onClick={() => {
               setMergeMode((m) => !m);
               setMergePick([]);
+              setSelectMode(false);
+              setSelectedIds([]);
             }}
           >
             {mergeMode ? "Cancel merge" : "Merge"}
@@ -556,13 +621,78 @@ export default function Dashboard() {
         </div>
       )}
 
+      {selectMode && (
+        <BulkBar
+          ids={selectedIds}
+          tags={allTags}
+          busy={bulkMutation.isPending}
+          onRun={(payload) => bulkMutation.mutate(payload)}
+          onClear={() => {
+            setSelectMode(false);
+            setSelectedIds([]);
+          }}
+        />
+      )}
+
+      <ViewsBar config={filters} onApply={setFilters} />
+
       <div className="toolbar">
         <input
           className="search"
           placeholder="Search company, title, location..."
+          aria-label="Search applications"
           value={search}
-          onChange={(e) => setSearch(e.target.value)}
+          onChange={(e) => patchFilters({ search: e.target.value })}
         />
+        <select
+          aria-label="Filter by status"
+          value={statusFilter ?? ""}
+          onChange={(e) =>
+            patchFilters({ status: (e.target.value || null) as ApplicationStatus | null })
+          }
+          style={{ width: "auto" }}
+        >
+          <option value="">All statuses</option>
+          {STATUSES.map((s) => (
+            <option key={s} value={s}>
+              {STATUS_LABELS[s]}
+            </option>
+          ))}
+        </select>
+        <select
+          aria-label="Filter by tag"
+          value={tagIds[0] ?? ""}
+          onChange={(e) =>
+            patchFilters({ tag_ids: e.target.value ? [Number(e.target.value)] : [] })
+          }
+          style={{ width: "auto" }}
+        >
+          <option value="">All tags</option>
+          {allTags.map((t) => (
+            <option key={t.id} value={t.id}>
+              {t.name} ({t.application_count})
+            </option>
+          ))}
+        </select>
+        <select
+          aria-label="Sort by"
+          value={sort}
+          onChange={(e) => patchFilters({ sort: e.target.value as SavedViewConfig["sort"] })}
+          style={{ width: "auto" }}
+        >
+          {Object.entries(SORT_LABELS).map(([k, label]) => (
+            <option key={k} value={k}>
+              {label}
+            </option>
+          ))}
+        </select>
+        <button
+          className="btn-secondary"
+          aria-label={direction === "asc" ? "Sort ascending" : "Sort descending"}
+          onClick={() => patchFilters({ direction: direction === "asc" ? "desc" : "asc" })}
+        >
+          {direction === "asc" ? "↑" : "↓"}
+        </button>
         <div className="spacer" />
         <div className="tabs" style={{ margin: 0 }}>
           <button
@@ -598,7 +728,7 @@ export default function Dashboard() {
                 className={`column ${dragOver === status ? "column-dragover" : ""}`}
                 key={status}
                 onDragOver={(e) => {
-                  if (mergeMode) return;
+                  if (picking) return;
                   e.preventDefault();
                   if (dragOver !== status) setDragOver(status);
                 }}
@@ -621,9 +751,13 @@ export default function Dashboard() {
                     <AppCard
                       key={app.id}
                       app={app}
-                      mergeMode={mergeMode}
-                      selected={mergePick.includes(app.id)}
-                      onSelect={onMergeSelect}
+                      mergeMode={picking}
+                      selected={
+                        selectMode
+                          ? selectedIds.includes(app.id)
+                          : mergePick.includes(app.id)
+                      }
+                      onSelect={onSelectCard}
                       onDragStart={(id) => (draggedId.current = id)}
                       stale={staleIds.has(app.id)}
                     />
@@ -638,6 +772,7 @@ export default function Dashboard() {
           <table>
             <thead>
               <tr>
+                {selectMode && <th aria-label="Select" />}
                 <th>Company</th>
                 <th>Title</th>
                 <th>Location</th>
@@ -650,15 +785,32 @@ export default function Dashboard() {
                 <tr
                   key={app.id}
                   onClick={() => {
-                    if (mergeMode) onMergeSelect(app.id);
+                    if (picking) onSelectCard(app.id);
                     else navigate(`/applications/${app.id}`);
                   }}
                   className={
-                    mergePick.includes(app.id) ? "row-selected" : undefined
+                    (selectMode ? selectedIds : mergePick).includes(app.id)
+                      ? "row-selected"
+                      : undefined
                   }
                 >
+                  {selectMode && (
+                    <td>
+                      <input
+                        type="checkbox"
+                        aria-label={`Select ${app.company} — ${app.title}`}
+                        checked={selectedIds.includes(app.id)}
+                        onChange={() => onSelectCard(app.id)}
+                        onClick={(e) => e.stopPropagation()}
+                        style={{ width: "auto" }}
+                      />
+                    </td>
+                  )}
                   <td>{app.company}</td>
-                  <td>{app.title}</td>
+                  <td>
+                    {app.title}
+                    <TagChips tags={app.tags} />
+                  </td>
                   <td className="muted">{app.location || "—"}</td>
                   <td>
                     <StatusBadge status={app.status} />

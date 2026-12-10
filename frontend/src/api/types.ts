@@ -9,6 +9,44 @@ export type ApplicationStatus =
   | "ghosted"
   | "accepted";
 
+export interface Tag {
+  id: number;
+  name: string;
+  color: string | null;
+}
+
+export interface TagWithCount extends Tag {
+  application_count: number;
+}
+
+export type SortField =
+  | "updated"
+  | "created"
+  | "company"
+  | "title"
+  | "status"
+  | "date_applied";
+
+export interface SavedViewConfig {
+  status: ApplicationStatus | null;
+  search: string;
+  tag_ids: number[];
+  sort: SortField;
+  direction: "asc" | "desc";
+}
+
+export interface SavedView {
+  id: number;
+  name: string;
+  config: SavedViewConfig;
+  created_at: string;
+}
+
+export type BulkEditPayload =
+  | { ids: number[]; action: "set_status"; status: ApplicationStatus }
+  | { ids: number[]; action: "add_tags" | "remove_tags"; tag_ids: number[] }
+  | { ids: number[]; action: "delete" };
+
 export interface Application {
   id: number;
   company: string;
@@ -24,6 +62,7 @@ export interface Application {
   contact_email: string | null;
   job_id: string | null;
   date_applied: string | null;
+  tags: Tag[];
   created_at: string;
   updated_at: string;
 }

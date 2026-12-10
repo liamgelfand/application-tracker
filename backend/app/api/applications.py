@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from fastapi.responses import Response
 from sqlalchemy import delete, or_, select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 from sqlalchemy.orm.attributes import flag_modified
 
 from ..db import get_db
@@ -22,12 +22,16 @@ from ..models import (
     ProcessedEmail,
     StatusEvent,
     Suggestion,
+    Tag,
+    application_tags,
 )
 from ..schemas import (
     ApplicationCreate,
     ApplicationDetailOut,
     ApplicationOut,
     ApplicationUpdate,
+    BulkEditIn,
+    BulkEditOut,
     DismissedDuplicateOut,
     DuplicateGroupOut,
     DuplicatePairIn,
@@ -35,6 +39,7 @@ from ..schemas import (
     MergeApplicationsIn,
     MessageOut,
     StatusEventOut,
+    TagOut,
 )
 from ..services.settings_service import get_follow_up_days
 from ..services.suggestion_service import is_placeholder_title, normalize_label
@@ -57,22 +62,37 @@ EXPORT_FIELDS = [
 ]
 
 
+def _escape_like(value: str) -> str:
+    """Make %, _ and the escape char itself match literally in a LIKE pattern."""
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 @router.get("", response_model=list[ApplicationOut])
 def list_applications(
     status: ApplicationStatus | None = None,
-    search: str | None = Query(None),
+    search: str | None = Query(None, max_length=200),
+    tag_id: list[int] = Query(default=[], max_length=20),
     db: Session = Depends(get_db),
 ) -> list[Application]:
-    stmt = select(Application)
+    stmt = select(Application).options(selectinload(Application.tags))
     if status is not None:
         stmt = stmt.where(Application.status == status)
     if search:
-        like = f"%{search}%"
+        like = f"%{_escape_like(search)}%"
         stmt = stmt.where(
             or_(
-                Application.company.ilike(like),
-                Application.title.ilike(like),
-                Application.location.ilike(like),
+                Application.company.ilike(like, escape="\\"),
+                Application.title.ilike(like, escape="\\"),
+                Application.location.ilike(like, escape="\\"),
+            )
+        )
+    # Every requested tag must be present (AND), one subquery per tag.
+    for tid in set(tag_id):
+        stmt = stmt.where(
+            Application.id.in_(
+                select(application_tags.c.application_id).where(
+                    application_tags.c.tag_id == tid
+                )
             )
         )
     stmt = stmt.order_by(Application.updated_at.desc())
@@ -272,6 +292,7 @@ def _detail_out(db: Session, app: Application) -> ApplicationDetailOut:
         contact_email=app.contact_email,
         job_id=app.job_id,
         date_applied=app.date_applied,
+        tags=[TagOut.model_validate(t) for t in app.tags],
         created_at=app.created_at,
         updated_at=app.updated_at,
         events=[StatusEventOut.model_validate(e) for e in (app.events or [])],
@@ -486,6 +507,9 @@ def merge_applications(
     if source is None or target is None:
         raise HTTPException(status_code=404, detail="Application not found")
 
+    for tag in list(source.tags):
+        if tag not in target.tags:
+            target.tags.append(tag)
     for event in list(source.events):
         event.application_id = target.id
     for suggestion in list(source.suggestions):
@@ -595,6 +619,72 @@ async def import_applications(
     return MessageOut(message=f"Imported {imported} application(s).")
 
 
+@router.post("/bulk", response_model=BulkEditOut)
+def bulk_edit(payload: BulkEditIn, db: Session = Depends(get_db)) -> BulkEditOut:
+    """Apply one action to many applications in a single transaction.
+
+    Any unknown application or tag id rejects the whole request, so a stale
+    selection can never be half-applied.
+    """
+    ids = list(dict.fromkeys(payload.ids))
+    apps = list(
+        db.execute(
+            select(Application)
+            .where(Application.id.in_(ids))
+            .options(selectinload(Application.tags))
+        ).scalars()
+    )
+    if len(apps) != len(ids):
+        found = {a.id for a in apps}
+        missing = [i for i in ids if i not in found]
+        raise HTTPException(
+            status_code=404, detail=f"Application not found: {missing[:10]}"
+        )
+
+    tags: list[Tag] = []
+    if payload.action in ("add_tags", "remove_tags"):
+        tag_ids = set(payload.tag_ids)
+        tags = list(db.execute(select(Tag).where(Tag.id.in_(tag_ids))).scalars())
+        if len(tags) != len(tag_ids):
+            raise HTTPException(status_code=404, detail="Tag not found")
+
+    if payload.action == "set_status":
+        assert payload.status is not None  # guaranteed by BulkEditIn
+        for app in apps:
+            if app.status == payload.status:
+                continue
+            db.add(
+                StatusEvent(
+                    application_id=app.id,
+                    from_status=app.status,
+                    to_status=payload.status,
+                    note="Status updated (bulk)",
+                    source=EventSource.manual,
+                )
+            )
+            app.status = payload.status
+        message = f"Updated {len(apps)} application(s)."
+    elif payload.action == "add_tags":
+        for app in apps:
+            for tag in tags:
+                if tag not in app.tags:
+                    app.tags.append(tag)
+        message = f"Tagged {len(apps)} application(s)."
+    elif payload.action == "remove_tags":
+        drop = {t.id for t in tags}
+        for app in apps:
+            app.tags = [t for t in app.tags if t.id not in drop]
+        message = f"Updated tags on {len(apps)} application(s)."
+    else:
+        for app in apps:
+            _forget_dismissals(db, app.id)
+            db.delete(app)
+        message = f"Deleted {len(apps)} application(s)."
+
+    db.commit()
+    return BulkEditOut(affected=len(apps), message=message)
+
+
 @router.get("/{app_id}", response_model=ApplicationDetailOut)
 def get_application(
     app_id: int, db: Session = Depends(get_db)
@@ -614,6 +704,10 @@ def update_application(
         raise HTTPException(status_code=404, detail="Application not found")
 
     data = payload.model_dump(exclude_unset=True)
+    # Required columns can't be cleared; an explicit null means "no change".
+    for required in ("company", "title", "status"):
+        if data.get(required, "") is None:
+            del data[required]
     status_note = data.pop("status_note", None)
     new_status = data.get("status")
 

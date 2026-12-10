@@ -4,6 +4,7 @@ import { api } from "../api/client";
 import type { ApplicationStatus } from "../api/types";
 import { STATUSES, STATUS_LABELS } from "../lib/statuses";
 import StatusBadge from "../components/StatusBadge";
+import TagEditor from "../components/TagEditor";
 
 export default function ApplicationDetail() {
   const { id } = useParams();
@@ -99,6 +100,8 @@ export default function ApplicationDetail() {
               ))}
             </select>
           </div>
+
+          <TagEditor appId={appId} tags={app.tags} />
 
           <div className="card">
             <strong>Details</strong>

@@ -5,11 +5,13 @@ from datetime import datetime, timezone
 
 from sqlalchemy import (
     Boolean,
+    Column,
     DateTime,
     Enum,
     ForeignKey,
     Integer,
     String,
+    Table,
     Text,
     UniqueConstraint,
 )
@@ -52,6 +54,43 @@ class SuggestionKind(str, enum.Enum):
     note = "note"
 
 
+application_tags = Table(
+    "application_tags",
+    Base.metadata,
+    Column(
+        "application_id",
+        ForeignKey("applications.id", ondelete="CASCADE"),
+        primary_key=True,
+    ),
+    Column("tag_id", ForeignKey("tags.id", ondelete="CASCADE"), primary_key=True, index=True),
+)
+
+
+class Tag(Base):
+    __tablename__ = "tags"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    # Unique case-insensitively; enforced in the API (see api/tags.py).
+    name: Mapped[str] = mapped_column(String(50), unique=True)
+    color: Mapped[str | None] = mapped_column(String(7), nullable=True)  # "#rrggbb"
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+
+    applications: Mapped[list["Application"]] = relationship(
+        secondary=application_tags, back_populates="tags"
+    )
+
+
+class SavedView(Base):
+    """A named filter/sort/search combination for the applications list."""
+
+    __tablename__ = "saved_views"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(80), unique=True)
+    config: Mapped[str] = mapped_column(Text)  # JSON string, validated on write
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+
+
 class Application(Base):
     __tablename__ = "applications"
 
@@ -90,6 +129,11 @@ class Application(Base):
     )
     suggestions: Mapped[list["Suggestion"]] = relationship(
         back_populates="application", cascade="all, delete-orphan"
+    )
+    tags: Mapped[list["Tag"]] = relationship(
+        secondary=application_tags,
+        back_populates="applications",
+        order_by="Tag.name",
     )
 
 

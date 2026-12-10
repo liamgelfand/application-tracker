@@ -4,15 +4,20 @@ import type {
   Application,
   ApplicationDetail,
   ApplicationStatus,
+  BulkEditPayload,
   DismissedDuplicate,
   DuplicateGroup,
   EmailAccount,
   HealthStatus,
   LLMProvider,
   ParsedJob,
+  SavedView,
+  SavedViewConfig,
   Suggestion,
   SuggestionApprovePayload,
   SyncProgress,
+  Tag,
+  TagWithCount,
   UpdateStatus,
 } from "./types";
 
@@ -41,10 +46,15 @@ export const api = {
   health: () => request<HealthStatus>("/health"),
 
   // Applications
-  listApplications: (params?: { status?: string; search?: string }) => {
+  listApplications: (params?: {
+    status?: string;
+    search?: string;
+    tagIds?: number[];
+  }) => {
     const q = new URLSearchParams();
     if (params?.status) q.set("status", params.status);
     if (params?.search) q.set("search", params.search);
+    for (const id of params?.tagIds ?? []) q.append("tag_id", String(id));
     const qs = q.toString();
     return request<Application[]>(`/applications${qs ? `?${qs}` : ""}`);
   },
@@ -72,6 +82,44 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ source_id: sourceId, target_id: targetId }),
     }),
+  bulkEdit: (payload: BulkEditPayload) =>
+    request<{ affected: number; message: string }>("/applications/bulk", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+
+  // Tags
+  listTags: () => request<TagWithCount[]>("/tags"),
+  createTag: (name: string, color?: string | null) =>
+    request<Tag>("/tags", {
+      method: "POST",
+      body: JSON.stringify({ name, color: color ?? null }),
+    }),
+  updateTag: (id: number, data: { name?: string; color?: string | null }) =>
+    request<Tag>(`/tags/${id}`, { method: "PATCH", body: JSON.stringify(data) }),
+  deleteTag: (id: number) =>
+    request<{ message: string }>(`/tags/${id}`, { method: "DELETE" }),
+  setApplicationTags: (appId: number, tagIds: number[]) =>
+    request<Tag[]>(`/applications/${appId}/tags`, {
+      method: "PUT",
+      body: JSON.stringify({ tag_ids: tagIds }),
+    }),
+
+  // Saved views
+  listViews: () => request<SavedView[]>("/views"),
+  createView: (name: string, config: SavedViewConfig) =>
+    request<SavedView>("/views", {
+      method: "POST",
+      body: JSON.stringify({ name, config }),
+    }),
+  updateView: (id: number, data: { name?: string; config?: SavedViewConfig }) =>
+    request<SavedView>(`/views/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(data),
+    }),
+  deleteView: (id: number) =>
+    request<{ message: string }>(`/views/${id}`, { method: "DELETE" }),
+
   listReminders: () => request<Application[]>("/applications/reminders"),
   dismissFollowUp: (id: number) =>
     request<{ message: string }>(`/applications/${id}/dismiss-follow-up`, {

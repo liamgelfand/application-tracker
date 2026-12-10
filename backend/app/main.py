@@ -20,7 +20,9 @@ from .api import (
     parse,
     settings,
     suggestions,
+    tags,
     updates,
+    views,
 )
 from .config import settings as app_settings
 from .db import SessionLocal, get_db, init_db
@@ -91,6 +93,8 @@ app.include_router(suggestions.router)
 app.include_router(settings.router)
 app.include_router(backup.router)
 app.include_router(updates.router)
+app.include_router(tags.router)
+app.include_router(views.router)
 
 
 @app.get("/api/identity")
