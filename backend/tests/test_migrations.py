@@ -243,3 +243,20 @@ def test_restoring_pre_alembic_backup_upgrades_it(client, tmp_path):
     assert _schema_drift(engine) == []
     apps = client.get("/api/applications").json()
     assert [a["company"] for a in apps] == ["LegacyCo"]
+
+
+def test_upgrade_from_0003_adds_contact_tables(temp_engine):
+    from alembic import command
+
+    config = alembic_config()
+    with temp_engine.begin() as conn:
+        config.attributes["connection"] = conn
+        command.upgrade(config, "0003_email_account_oauth")
+    assert "contacts" not in inspect(temp_engine).get_table_names()
+
+    run_migrations(temp_engine)
+
+    inspector = inspect(temp_engine)
+    assert {"contacts", "application_contacts"} <= set(inspector.get_table_names())
+    assert _current_revision(temp_engine) == _head()
+    assert _schema_drift(temp_engine) == []

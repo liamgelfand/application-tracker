@@ -357,3 +357,62 @@ export interface Analytics {
   source_effectiveness: AnalyticsSourceRow[];
   salary: AnalyticsSalary | null;
 }
+
+// ---- Contacts ----
+export interface Contact {
+  id: number;
+  name: string;
+  email: string | null;
+  phone: string | null;
+  company: string | null;
+  role: string | null;
+  linkedin: string | null;
+  notes: string | null;
+  created_at: string;
+  application_count: number;
+}
+
+export interface ContactLinkedApplication {
+  application_id: number;
+  company: string;
+  title: string;
+  status: ApplicationStatus;
+  relationship: string;
+}
+
+export interface ContactDetail extends Contact {
+  applications: ContactLinkedApplication[];
+}
+
+export interface ContactPage {
+  items: Contact[];
+  total: number;
+  limit: number;
+  offset: number;
+}
+
+export type ContactInput = Partial<
+  Pick<Contact, "name" | "email" | "phone" | "company" | "role" | "linkedin" | "notes">
+>;
+
+export interface ApplicationContact {
+  contact: Contact;
+  relationship: string;
+}
+
+export interface ContactSuggestion {
+  email: string;
+  name: string;
+  company: string | null;
+  relationship: string;
+  application_ids: number[];
+  existing_contact_id: number | null;
+}
+
+export interface FollowUpDraft {
+  to: string | null;
+  subject: string;
+  body: string;
+  source: "llm" | "template";
+  note: string | null;
+}

@@ -16,7 +16,9 @@ from sqlalchemy.orm.attributes import flag_modified
 from ..db import get_db
 from ..models import (
     Application,
+    ApplicationContact,
     ApplicationStatus,
+    Contact,
     DismissedDuplicate,
     EventSource,
     ProcessedEmail,
@@ -32,6 +34,8 @@ from ..schemas import (
     DuplicateGroupOut,
     DuplicatePairIn,
     EmailActivityOut,
+    FollowUpDraftIn,
+    FollowUpDraftOut,
     FollowUpReminderOut,
     MergeApplicationsIn,
     MessageOut,
@@ -42,6 +46,7 @@ from ..schemas import (
     StatusEventOut,
 )
 from ..services import research
+from ..services.follow_up_draft import build_draft
 from ..services.llm.service import LLMError, LLMNotConfigured
 from ..services.follow_ups import due_follow_ups
 from ..services.suggestion_service import is_placeholder_title, normalize_label
@@ -342,6 +347,23 @@ def dismiss_follow_up(app_id: int, db: Session = Depends(get_db)) -> MessageOut:
     return MessageOut(message="Follow-up dismissed")
 
 
+@router.post("/{app_id}/follow-up-draft", response_model=FollowUpDraftOut)
+def follow_up_draft(
+    app_id: int, payload: FollowUpDraftIn | None = None, db: Session = Depends(get_db)
+) -> FollowUpDraftOut:
+    """Draft a follow-up email. Nothing is sent; the UI offers copy / mailto."""
+    app = db.get(Application, app_id)
+    if app is None:
+        raise HTTPException(status_code=404, detail="Application not found")
+    contact = None
+    contact_id = payload.contact_id if payload else None
+    if contact_id is not None:
+        contact = db.get(Contact, contact_id)
+        if contact is None:
+            raise HTTPException(status_code=404, detail="Contact not found")
+    return build_draft(db, app, contact)
+
+
 @router.post("/{app_id}/research", response_model=ResearchProposalOut)
 def research_application(
     app_id: int, payload: ResearchRequest | None = None, db: Session = Depends(get_db)
@@ -499,6 +521,35 @@ def _forget_dismissals(db: Session, app_id: int) -> None:
     )
 
 
+def _move_contact_links(db: Session, source_id: int, target_id: int) -> None:
+    """Re-point a merged application's contacts at the target, then drop the rest.
+
+    A contact already linked to the target keeps the target's label.
+    """
+    already = set(
+        db.execute(
+            select(ApplicationContact.contact_id).where(
+                ApplicationContact.application_id == target_id
+            )
+        ).scalars()
+    )
+    for link in db.execute(
+        select(ApplicationContact).where(ApplicationContact.application_id == source_id)
+    ).scalars():
+        if link.contact_id in already:
+            db.delete(link)
+        else:
+            db.add(
+                ApplicationContact(
+                    application_id=target_id,
+                    contact_id=link.contact_id,
+                    relationship_label=link.relationship_label,
+                )
+            )
+            db.delete(link)
+    db.flush()
+
+
 @router.get("/duplicates/dismissed", response_model=list[DismissedDuplicateOut])
 def list_dismissed_duplicates(db: Session = Depends(get_db)) -> list[DismissedDuplicateOut]:
     rows = db.execute(
@@ -590,6 +641,7 @@ def merge_applications(
         event.application_id = target.id
     for suggestion in list(source.suggestions):
         suggestion.application_id = target.id
+    _move_contact_links(db, source.id, target.id)
 
     # Prefer non-placeholder title/company and fill empty optional fields.
     if (not target.title or target.title.lower() == "unknown") and source.title:
@@ -778,6 +830,7 @@ def delete_application(app_id: int, db: Session = Depends(get_db)) -> MessageOut
     if app is None:
         raise HTTPException(status_code=404, detail="Application not found")
     _forget_dismissals(db, app.id)
+    db.execute(delete(ApplicationContact).where(ApplicationContact.application_id == app.id))
     db.delete(app)
     db.commit()
     return MessageOut(message="Application deleted")

@@ -94,6 +94,51 @@ class Application(Base):
     )
 
 
+class Contact(Base):
+    """A person tied to the job hunt (recruiter, hiring manager, referral...)."""
+
+    __tablename__ = "contacts"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(255), index=True)
+    email: Mapped[str | None] = mapped_column(String(255), nullable=True, index=True)
+    phone: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    company: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    role: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    linkedin: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+
+    links: Mapped[list["ApplicationContact"]] = relationship(
+        back_populates="contact", cascade="all, delete-orphan"
+    )
+
+
+class ApplicationContact(Base):
+    """Many-to-many link between an application and a contact, with a label.
+
+    SQLite doesn't enforce FKs here, so deleting or merging an application
+    removes/moves its rows explicitly (see api/applications.py).
+    """
+
+    __tablename__ = "application_contacts"
+
+    application_id: Mapped[int] = mapped_column(
+        ForeignKey("applications.id", ondelete="CASCADE"), primary_key=True
+    )
+    contact_id: Mapped[int] = mapped_column(
+        ForeignKey("contacts.id", ondelete="CASCADE"), primary_key=True, index=True
+    )
+    # Free-form label: recruiter, hiring manager, referral, ...
+    relationship_label: Mapped[str] = mapped_column(
+        String(64), default="recruiter", server_default="recruiter"
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+
+    contact: Mapped["Contact"] = relationship(back_populates="links")
+    application: Mapped["Application"] = relationship()
+
+
 class StatusEvent(Base):
     __tablename__ = "status_events"
 

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 from datetime import datetime
 from typing import Annotated, Literal
 
@@ -413,3 +414,242 @@ class SyncStartedOut(BaseModel):
     ok: bool = True
     started: bool
     message: str
+
+
+# ---------- Contacts ----------
+_EMAIL_RE = re.compile(r"^[^@\s<>,;]+@[^@\s<>,;]+\.[^@\s<>,;]+$")
+DEFAULT_RELATIONSHIP = "recruiter"
+
+
+def _blank_to_none(value):
+    if isinstance(value, str):
+        value = value.strip()
+        return value or None
+    return value
+
+
+def _clean_email(value: str | None) -> str | None:
+    value = _blank_to_none(value)
+    if value is None:
+        return None
+    value = value.lower()
+    if len(value) > 255 or not _EMAIL_RE.match(value):
+        raise ValueError("must be a valid email address")
+    return value
+
+
+def _clean_linkedin(value: str | None) -> str | None:
+    value = _blank_to_none(value)
+    if value is None:
+        return None
+    # Rendered as a link, so only web URLs (never javascript: and friends).
+    if not re.match(r"^https?://[^\s]+$", value, re.IGNORECASE):
+        raise ValueError("must be an http(s) URL")
+    return value
+
+
+def _clean_relationship(value: str) -> str:
+    value = (value or "").strip()
+    if not value:
+        raise ValueError("must not be blank")
+    return value
+
+
+class ContactBase(BaseModel):
+    name: str = Field(max_length=255)
+    email: str | None = None
+    phone: str | None = Field(None, max_length=64)
+    company: str | None = Field(None, max_length=255)
+    role: str | None = Field(None, max_length=255)
+    linkedin: str | None = Field(None, max_length=512)
+    notes: str | None = None
+
+    @field_validator("name")
+    @classmethod
+    def _name_not_blank(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("must not be blank")
+        return value
+
+    @field_validator("email")
+    @classmethod
+    def _email_valid(cls, value: str | None) -> str | None:
+        return _clean_email(value)
+
+    @field_validator("linkedin")
+    @classmethod
+    def _linkedin_valid(cls, value: str | None) -> str | None:
+        return _clean_linkedin(value)
+
+    @field_validator("phone", "company", "role", "notes")
+    @classmethod
+    def _optional_text(cls, value: str | None) -> str | None:
+        return _blank_to_none(value)
+
+
+class ContactCreate(ContactBase):
+    pass
+
+
+class ContactUpdate(BaseModel):
+    name: str | None = Field(None, max_length=255)
+    email: str | None = None
+    phone: str | None = Field(None, max_length=64)
+    company: str | None = Field(None, max_length=255)
+    role: str | None = Field(None, max_length=255)
+    linkedin: str | None = Field(None, max_length=512)
+    notes: str | None = None
+
+    # name backs a NOT NULL column: omitting it is fine, an explicit null is not.
+    @field_validator("name", mode="before")
+    @classmethod
+    def _reject_null(cls, value):
+        if value is None:
+            raise ValueError("may be omitted but not null")
+        return value
+
+    @field_validator("name")
+    @classmethod
+    def _name_not_blank(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("must not be blank")
+        return value
+
+    @field_validator("email")
+    @classmethod
+    def _email_valid(cls, value: str | None) -> str | None:
+        return _clean_email(value)
+
+    @field_validator("linkedin")
+    @classmethod
+    def _linkedin_valid(cls, value: str | None) -> str | None:
+        return _clean_linkedin(value)
+
+    @field_validator("phone", "company", "role", "notes")
+    @classmethod
+    def _optional_text(cls, value: str | None) -> str | None:
+        return _blank_to_none(value)
+
+
+class ContactOut(ContactBase):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    created_at: datetime
+    application_count: int = 0
+
+
+class ContactLinkedApplicationOut(BaseModel):
+    application_id: int
+    company: str
+    title: str
+    status: ApplicationStatus
+    relationship: str
+
+
+class ContactDetailOut(ContactOut):
+    applications: list[ContactLinkedApplicationOut] = []
+
+
+class ContactPageOut(BaseModel):
+    items: list[ContactOut]
+    total: int
+    limit: int
+    offset: int
+
+
+class ContactLinkIn(BaseModel):
+    application_id: int
+    relationship: str = Field(DEFAULT_RELATIONSHIP, max_length=64)
+
+    @field_validator("relationship")
+    @classmethod
+    def _relationship_valid(cls, value: str) -> str:
+        return _clean_relationship(value)
+
+
+class ContactLinkUpdate(BaseModel):
+    relationship: str = Field(max_length=64)
+
+    @field_validator("relationship")
+    @classmethod
+    def _relationship_valid(cls, value: str) -> str:
+        return _clean_relationship(value)
+
+
+class ApplicationContactOut(BaseModel):
+    """A contact as shown on one application, with how they relate to it."""
+
+    contact: ContactOut
+    relationship: str
+
+
+class ContactSuggestionOut(BaseModel):
+    """A person seen on an application's emails who is not yet linked to it."""
+
+    email: str
+    name: str
+    company: str | None = None
+    relationship: str = DEFAULT_RELATIONSHIP
+    application_ids: list[int]
+    # Set when a contact with this email exists: confirming only adds links.
+    existing_contact_id: int | None = None
+
+
+class ContactSuggestionConfirmItem(BaseModel):
+    email: str
+    name: str = Field(max_length=255)
+    company: str | None = Field(None, max_length=255)
+    relationship: str = Field(DEFAULT_RELATIONSHIP, max_length=64)
+    application_ids: list[int] = Field(min_length=1)
+
+    @field_validator("email")
+    @classmethod
+    def _email_valid(cls, value: str) -> str:
+        cleaned = _clean_email(value)
+        if cleaned is None:
+            raise ValueError("must be a valid email address")
+        return cleaned
+
+    @field_validator("name")
+    @classmethod
+    def _name_not_blank(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("must not be blank")
+        return value
+
+    @field_validator("company")
+    @classmethod
+    def _company_clean(cls, value: str | None) -> str | None:
+        return _blank_to_none(value)
+
+    @field_validator("relationship")
+    @classmethod
+    def _relationship_valid(cls, value: str) -> str:
+        return _clean_relationship(value)
+
+
+class ContactSuggestionConfirmIn(BaseModel):
+    items: list[ContactSuggestionConfirmItem] = Field(min_length=1, max_length=200)
+
+
+class ContactSuggestionConfirmOut(BaseModel):
+    created: int
+    linked: int
+
+
+# ---------- Follow-up drafts ----------
+class FollowUpDraftIn(BaseModel):
+    contact_id: int | None = None
+
+
+class FollowUpDraftOut(BaseModel):
+    to: str | None = None
+    subject: str
+    body: str
+    source: Literal["llm", "template"]
+    # Why the template was used instead of the model, when it was.
+    note: str | None = None

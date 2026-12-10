@@ -4,12 +4,18 @@ import type {
   AppSettings,
   AppSettingsUpdate,
   Application,
+  ApplicationContact,
   ApplicationDetail,
   ApplicationStatus,
+  ContactDetail,
+  ContactInput,
+  ContactPage,
+  ContactSuggestion,
   Digest,
   DismissedDuplicate,
   DuplicateGroup,
   EmailAccount,
+  FollowUpDraft,
   FollowUpReminder,
   HealthStatus,
   LLMProvider,
@@ -92,6 +98,11 @@ export const api = {
     request<ApplicationDetail>(`/applications/${id}/research/apply`, {
       method: "POST",
       body: JSON.stringify({ fields, overwrite, source_url: sourceUrl }),
+    }),
+  generateFollowUpDraft: (id: number, contactId?: number | null) =>
+    request<FollowUpDraft>(`/applications/${id}/follow-up-draft`, {
+      method: "POST",
+      body: JSON.stringify({ contact_id: contactId ?? null }),
     }),
   listReminders: () => request<FollowUpReminder[]>("/applications/reminders"),
   dismissFollowUp: (id: number) =>
@@ -255,6 +266,47 @@ export const api = {
     request<SyncStarted>("/email-accounts/sync-all", { method: "POST" }),
   getSyncProgress: () =>
     request<SyncProgress>("/email-accounts/sync-progress"),
+
+  // Contacts
+  listContacts: (params?: { search?: string; limit?: number; offset?: number }) => {
+    const q = new URLSearchParams();
+    if (params?.search) q.set("search", params.search);
+    if (params?.limit) q.set("limit", String(params.limit));
+    if (params?.offset) q.set("offset", String(params.offset));
+    const qs = q.toString();
+    return request<ContactPage>(`/contacts${qs ? `?${qs}` : ""}`);
+  },
+  getContact: (id: number) => request<ContactDetail>(`/contacts/${id}`),
+  createContact: (data: ContactInput) =>
+    request<ContactDetail>("/contacts", {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
+  updateContact: (id: number, data: ContactInput) =>
+    request<ContactDetail>(`/contacts/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(data),
+    }),
+  deleteContact: (id: number) =>
+    request<{ message: string }>(`/contacts/${id}`, { method: "DELETE" }),
+  linkContact: (contactId: number, applicationId: number, relationship: string) =>
+    request<ContactDetail>(`/contacts/${contactId}/applications`, {
+      method: "POST",
+      body: JSON.stringify({ application_id: applicationId, relationship }),
+    }),
+  unlinkContact: (contactId: number, applicationId: number) =>
+    request<ContactDetail>(`/contacts/${contactId}/applications/${applicationId}`, {
+      method: "DELETE",
+    }),
+  listApplicationContacts: (applicationId: number) =>
+    request<ApplicationContact[]>(`/applications/${applicationId}/contacts`),
+  previewContactSuggestions: () =>
+    request<ContactSuggestion[]>("/contacts/suggestions"),
+  confirmContactSuggestions: (items: ContactSuggestion[]) =>
+    request<{ created: number; linked: number }>("/contacts/suggestions/confirm", {
+      method: "POST",
+      body: JSON.stringify({ items }),
+    }),
 
   // Backup
   backupUrl: () => `${BASE}/backup`,

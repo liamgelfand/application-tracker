@@ -10,6 +10,8 @@ import EditApplication from "./pages/EditApplication";
 import Analytics from "./pages/Analytics";
 import ReviewQueue from "./pages/ReviewQueue";
 import FollowUps from "./pages/FollowUps";
+import Contacts from "./pages/Contacts";
+import ContactDetail from "./pages/ContactDetail";
 import Settings from "./pages/Settings";
 
 export function SyncToast() {
@@ -145,6 +147,9 @@ function Sidebar() {
         Follow-ups
         {reminderCount > 0 && <span className="nav-badge">{reminderCount}</span>}
       </NavLink>
+      <NavLink to="/contacts" className="nav-link">
+        Contacts
+      </NavLink>
       <NavLink to="/settings" className="nav-link">
         Settings
       </NavLink>
@@ -168,6 +173,8 @@ export default function App() {
           <Route path="/applications/:id/edit" element={<EditApplication />} />
           <Route path="/review" element={<ReviewQueue />} />
           <Route path="/follow-ups" element={<FollowUps />} />
+          <Route path="/contacts" element={<Contacts />} />
+          <Route path="/contacts/:id" element={<ContactDetail />} />
           <Route path="/settings" element={<Settings />} />
         </Routes>
       </main>

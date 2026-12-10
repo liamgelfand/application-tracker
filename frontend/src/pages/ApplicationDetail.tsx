@@ -5,6 +5,7 @@ import type { ApplicationStatus } from "../api/types";
 import { STATUSES, STATUS_LABELS } from "../lib/statuses";
 import StatusBadge from "../components/StatusBadge";
 import ResearchPanel from "../components/ResearchPanel";
+import ContactsPanel from "../components/ContactsPanel";
 
 export default function ApplicationDetail() {
   const { id } = useParams();
@@ -174,6 +175,8 @@ export default function ApplicationDetail() {
               </div>
             )}
           </div>
+
+          <ContactsPanel key={`contacts-${app.id}`} applicationId={app.id} />
 
           <ResearchPanel
             key={app.id}
