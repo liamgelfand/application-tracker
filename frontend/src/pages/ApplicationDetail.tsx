@@ -6,6 +6,7 @@ import { STATUSES, STATUS_LABELS } from "../lib/statuses";
 import StatusBadge from "../components/StatusBadge";
 import ResearchPanel from "../components/ResearchPanel";
 import ContactsPanel from "../components/ContactsPanel";
+import InterviewsPanel from "../components/InterviewsPanel";
 
 export default function ApplicationDetail() {
   const { id } = useParams();
@@ -175,6 +176,8 @@ export default function ApplicationDetail() {
               </div>
             )}
           </div>
+
+          <InterviewsPanel key={`interviews-${app.id}`} applicationId={app.id} />
 
           <ContactsPanel key={`contacts-${app.id}`} applicationId={app.id} />
 

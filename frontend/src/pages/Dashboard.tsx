@@ -10,6 +10,7 @@ import type {
 } from "../api/types";
 import { STATUSES, STATUS_COLORS, STATUS_LABELS, DEFAULT_HIDDEN_BOARD_STATUSES } from "../lib/statuses";
 import StatusBadge from "../components/StatusBadge";
+import UpcomingInterviews from "../components/UpcomingInterviews";
 import WeeklyDigest from "../components/WeeklyDigest";
 
 type View = "board" | "table";
@@ -527,6 +528,7 @@ export default function Dashboard() {
       <DuplicateBanner />
 
       {digest && <WeeklyDigest digest={digest} />}
+      <UpcomingInterviews />
 
       {reminders.length > 0 && (
         <div className="alert alert-info" style={{ marginBottom: 14 }}>

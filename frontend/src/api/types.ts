@@ -138,7 +138,11 @@ export interface EmailAccount {
   created_at: string;
 }
 
-export type SuggestionKind = "status_change" | "new_application" | "note";
+export type SuggestionKind =
+  | "status_change"
+  | "new_application"
+  | "note"
+  | "interview_time";
 export type SuggestionStatusType = "pending" | "approved" | "rejected";
 
 export interface Suggestion {
@@ -156,6 +160,8 @@ export interface Suggestion {
   email_snippet: string | null;
   email_date: string | null;
   created_at: string;
+  /** Set for interview_time suggestions: the times to choose from. */
+  proposed_interviews?: ProposedInterview[];
 }
 
 export interface SuggestionApprovePayload {
@@ -415,4 +421,55 @@ export interface FollowUpDraft {
   body: string;
   source: "llm" | "template";
   note: string | null;
+}
+
+// ---- Interviews ----
+export type InterviewKind =
+  | "phone"
+  | "video"
+  | "onsite"
+  | "technical"
+  | "behavioral"
+  | "final"
+  | "other";
+
+export interface Interview {
+  id: number;
+  application_id: number;
+  /** An instant (UTC); `timezone` is the zone to show it in. */
+  scheduled_at: string;
+  timezone: string;
+  duration_minutes: number;
+  kind: InterviewKind;
+  location: string | null;
+  video_link: string | null;
+  notes: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface UpcomingInterview extends Interview {
+  company: string;
+  title: string;
+}
+
+export interface InterviewInput {
+  scheduled_at: string;
+  timezone: string;
+  duration_minutes: number;
+  kind: InterviewKind;
+  location: string | null;
+  video_link: string | null;
+  notes: string | null;
+}
+
+/** A time found in an email; nothing exists until the user confirms it. */
+export interface ProposedInterview {
+  /** Wall-clock time as written, e.g. "2026-03-10T14:00:00" (no zone). */
+  local: string;
+  timezone: string | null;
+  scheduled_at: string | null;
+  duration_minutes: number | null;
+  kind: string | null;
+  video_link: string | null;
 }

@@ -18,6 +18,8 @@ import type {
   FollowUpDraft,
   FollowUpReminder,
   HealthStatus,
+  Interview,
+  InterviewInput,
   LLMProvider,
   ParsedJob,
   ResearchProposal,
@@ -25,6 +27,7 @@ import type {
   SuggestionApprovePayload,
   SyncProgress,
   SyncStarted,
+  UpcomingInterview,
   UpdateStatus,
 } from "./types";
 
@@ -307,6 +310,35 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ items }),
     }),
+
+  // Interviews
+  listApplicationInterviews: (applicationId: number) =>
+    request<Interview[]>(`/applications/${applicationId}/interviews`),
+  listUpcomingInterviews: (limit = 5) =>
+    request<UpcomingInterview[]>(`/interviews?upcoming=true&limit=${limit}`),
+  createInterview: (applicationId: number, data: InterviewInput) =>
+    request<Interview>(`/applications/${applicationId}/interviews`, {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
+  updateInterview: (id: number, data: Partial<InterviewInput>) =>
+    request<Interview>(`/interviews/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(data),
+    }),
+  deleteInterview: (id: number) =>
+    request<{ message: string }>(`/interviews/${id}`, { method: "DELETE" }),
+  // The only way an email's proposed time becomes an interview.
+  confirmInterviewSuggestion: (
+    suggestionId: number,
+    data: InterviewInput & { application_id?: number | null }
+  ) =>
+    request<Interview>(`/suggestions/${suggestionId}/confirm-interview`, {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
+  interviewIcsUrl: (id: number) => `${BASE}/interviews/${id}/ics`,
+  interviewCalendarUrl: () => `${BASE}/interviews/calendar.ics`,
 
   // Backup
   backupUrl: () => `${BASE}/backup`,
