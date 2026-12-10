@@ -46,6 +46,9 @@ Track your job search end to end. Paste a job listing and AI fills in the detail
 - **CSV / JSON import and export** so you can bring in an existing spreadsheet or back up your data.
 - **Multiple AI providers, toggleable**: configure several providers with their own keys and models, and switch the active one anytime. Local models via Ollama are fully supported.
 - **Per-application timeline** recording every status change and email event.
+- **Follow-up reminders** with a default window plus optional per-stage windows (Applied, Online Assessment, Phone Screen, Interview; 1–365 days). Each reminder shows how long it has waited and which window applied.
+- **Auto-ghosting (off by default)**: once a day, and once at startup, applications in Applied / Online Assessment / Phone Screen / Interview with no timeline event, linked email, creation or application date in the last N days (default 45) move to Ghosted, with a system note on the timeline. Saved, Offer, and closed statuses are never touched. Applications whose follow-up reminder you dismissed are skipped until they change again. To undo, set the status back; that edit is recorded on the timeline and starts a fresh window.
+- **Weekly digest**: a dashboard card (and `GET /api/digest`) summarising the last 7 days: new applications, status changes, OAs / screens / interviews / offers reached, newly ghosted, pending review items, and follow-ups due. With desktop notifications on, you get it as a notification once a week.
 - **Secrets encrypted at rest**: API keys and email passwords are encrypted with a locally generated key.
 
 ## Tech stack

@@ -2,12 +2,15 @@ import type {
   Analytics,
   AnalyticsRange,
   AppSettings,
+  AppSettingsUpdate,
   Application,
   ApplicationDetail,
   ApplicationStatus,
+  Digest,
   DismissedDuplicate,
   DuplicateGroup,
   EmailAccount,
+  FollowUpReminder,
   HealthStatus,
   LLMProvider,
   ParsedJob,
@@ -90,7 +93,7 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ fields, overwrite, source_url: sourceUrl }),
     }),
-  listReminders: () => request<Application[]>("/applications/reminders"),
+  listReminders: () => request<FollowUpReminder[]>("/applications/reminders"),
   dismissFollowUp: (id: number) =>
     request<{ message: string }>(`/applications/${id}/dismiss-follow-up`, {
       method: "POST",
@@ -133,6 +136,7 @@ export const api = {
   // Analytics
   getAnalytics: (range: AnalyticsRange = "all") =>
     request<Analytics>(range === "all" ? "/analytics" : `/analytics?range=${range}`),
+  getDigest: () => request<Digest>("/digest"),
 
   // Parse
   parseJob: (text: string) =>
@@ -166,7 +170,7 @@ export const api = {
 
   // Settings + LLM providers
   getSettings: () => request<AppSettings>("/settings"),
-  updateSettings: (data: Partial<AppSettings>) =>
+  updateSettings: (data: AppSettingsUpdate) =>
     request<AppSettings>("/settings", {
       method: "PATCH",
       body: JSON.stringify(data),

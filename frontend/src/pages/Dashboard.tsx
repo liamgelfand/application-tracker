@@ -10,6 +10,7 @@ import type {
 } from "../api/types";
 import { STATUSES, STATUS_COLORS, STATUS_LABELS, DEFAULT_HIDDEN_BOARD_STATUSES } from "../lib/statuses";
 import StatusBadge from "../components/StatusBadge";
+import WeeklyDigest from "../components/WeeklyDigest";
 
 type View = "board" | "table";
 
@@ -345,6 +346,12 @@ export default function Dashboard() {
     queryFn: () => api.getSettings(),
   });
 
+  const { data: digest } = useQuery({
+    queryKey: ["digest"],
+    queryFn: () => api.getDigest(),
+    refetchInterval: 300000,
+  });
+
   const staleIds = new Set(reminders.map((r) => r.id));
 
   const hiddenStatuses = settings?.hidden_board_statuses ?? DEFAULT_HIDDEN_BOARD_STATUSES;
@@ -518,6 +525,8 @@ export default function Dashboard() {
       </div>
 
       <DuplicateBanner />
+
+      {digest && <WeeklyDigest digest={digest} />}
 
       {reminders.length > 0 && (
         <div className="alert alert-info" style={{ marginBottom: 14 }}>
