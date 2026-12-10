@@ -6,6 +6,10 @@ venv/
 env/
 *.egg-info/
 .pytest_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+htmlcov/
 
 # Backend runtime data (DB + encryption key + secrets).
 # The data dir location depends on where the app is launched from, so ignore

@@ -1,23 +1,38 @@
 import type {
   Analytics,
+  AnalyticsRange,
   AppSettings,
+  AppSettingsUpdate,
   Application,
+  ApplicationContact,
   ApplicationDetail,
   ApplicationStatus,
   BulkEditPayload,
+  ContactDetail,
+  ContactInput,
+  ContactPage,
+  ContactSuggestion,
+  Digest,
   DismissedDuplicate,
   DuplicateGroup,
   EmailAccount,
+  FollowUpDraft,
+  FollowUpReminder,
   HealthStatus,
+  Interview,
+  InterviewInput,
   LLMProvider,
   ParsedJob,
   SavedView,
   SavedViewConfig,
+  ResearchProposal,
   Suggestion,
   SuggestionApprovePayload,
   SyncProgress,
+  SyncStarted,
   Tag,
   TagWithCount,
+  UpcomingInterview,
   UpdateStatus,
 } from "./types";
 
@@ -120,7 +135,27 @@ export const api = {
   deleteView: (id: number) =>
     request<{ message: string }>(`/views/${id}`, { method: "DELETE" }),
 
-  listReminders: () => request<Application[]>("/applications/reminders"),
+  researchApplication: (id: number, url?: string, overwrite = false) =>
+    request<ResearchProposal>(`/applications/${id}/research`, {
+      method: "POST",
+      body: JSON.stringify({ url: url || null, overwrite }),
+    }),
+  applyResearch: (
+    id: number,
+    fields: Record<string, string>,
+    overwrite: boolean,
+    sourceUrl: string
+  ) =>
+    request<ApplicationDetail>(`/applications/${id}/research/apply`, {
+      method: "POST",
+      body: JSON.stringify({ fields, overwrite, source_url: sourceUrl }),
+    }),
+  generateFollowUpDraft: (id: number, contactId?: number | null) =>
+    request<FollowUpDraft>(`/applications/${id}/follow-up-draft`, {
+      method: "POST",
+      body: JSON.stringify({ contact_id: contactId ?? null }),
+    }),
+  listReminders: () => request<FollowUpReminder[]>("/applications/reminders"),
   dismissFollowUp: (id: number) =>
     request<{ message: string }>(`/applications/${id}/dismiss-follow-up`, {
       method: "POST",
@@ -161,7 +196,9 @@ export const api = {
     ),
 
   // Analytics
-  getAnalytics: () => request<Analytics>("/analytics"),
+  getAnalytics: (range: AnalyticsRange = "all") =>
+    request<Analytics>(range === "all" ? "/analytics" : `/analytics?range=${range}`),
+  getDigest: () => request<Digest>("/digest"),
 
   // Parse
   parseJob: (text: string) =>
@@ -195,7 +232,7 @@ export const api = {
 
   // Settings + LLM providers
   getSettings: () => request<AppSettings>("/settings"),
-  updateSettings: (data: Partial<AppSettings>) =>
+  updateSettings: (data: AppSettingsUpdate) =>
     request<AppSettings>("/settings", {
       method: "PATCH",
       body: JSON.stringify(data),
@@ -249,26 +286,107 @@ export const api = {
     }),
   deleteEmailAccount: (id: number) =>
     request<{ message: string }>(`/email-accounts/${id}`, { method: "DELETE" }),
+  testSavedEmailAccount: (id: number) =>
+    request<{ ok: boolean; message: string }>(`/email-accounts/${id}/test`, {
+      method: "POST",
+    }),
+  // Consent page URL; the provider then redirects to the backend's callback.
+  startEmailOAuth: (id: number) =>
+    request<{ auth_url: string }>(`/email-accounts/${id}/oauth/start`, {
+      method: "POST",
+    }),
   testEmailConnection: (data: Record<string, unknown>) =>
     request<{ ok: boolean; message: string }>("/email-accounts/test", {
       method: "POST",
       body: JSON.stringify(data),
     }),
-  resetEmailAccount: (id: number) =>
-    request<{ message: string }>(`/email-accounts/${id}/reset`, { method: "POST" }),
+  // With sync, the re-analysis starts in the background under the same lock.
+  resetEmailAccount: (id: number, sync = false) =>
+    request<{ message: string }>(`/email-accounts/${id}/reset${sync ? "?sync=true" : ""}`, {
+      method: "POST",
+    }),
+  // Syncs run in the background (409 if one is already running);
+  // follow getSyncProgress for the outcome.
   catchUpEmailAccount: (id: number, lookback = 75) =>
-    request<{
-      ok: boolean;
-      message: string;
-      stats: Record<string, number>;
-    }>(`/email-accounts/${id}/catch-up?lookback=${lookback}`, { method: "POST" }),
+    request<SyncStarted>(`/email-accounts/${id}/catch-up?lookback=${lookback}`, {
+      method: "POST",
+    }),
   syncEmailAccount: (id: number) =>
-    request<{ ok: boolean; stats: Record<string, number> }>(
-      `/email-accounts/${id}/sync`,
-      { method: "POST" }
-    ),
+    request<SyncStarted>(`/email-accounts/${id}/sync`, { method: "POST" }),
+  syncAllEmailAccounts: () =>
+    request<SyncStarted>("/email-accounts/sync-all", { method: "POST" }),
   getSyncProgress: () =>
     request<SyncProgress>("/email-accounts/sync-progress"),
+
+  // Contacts
+  listContacts: (params?: { search?: string; limit?: number; offset?: number }) => {
+    const q = new URLSearchParams();
+    if (params?.search) q.set("search", params.search);
+    if (params?.limit) q.set("limit", String(params.limit));
+    if (params?.offset) q.set("offset", String(params.offset));
+    const qs = q.toString();
+    return request<ContactPage>(`/contacts${qs ? `?${qs}` : ""}`);
+  },
+  getContact: (id: number) => request<ContactDetail>(`/contacts/${id}`),
+  createContact: (data: ContactInput) =>
+    request<ContactDetail>("/contacts", {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
+  updateContact: (id: number, data: ContactInput) =>
+    request<ContactDetail>(`/contacts/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(data),
+    }),
+  deleteContact: (id: number) =>
+    request<{ message: string }>(`/contacts/${id}`, { method: "DELETE" }),
+  linkContact: (contactId: number, applicationId: number, relationship: string) =>
+    request<ContactDetail>(`/contacts/${contactId}/applications`, {
+      method: "POST",
+      body: JSON.stringify({ application_id: applicationId, relationship }),
+    }),
+  unlinkContact: (contactId: number, applicationId: number) =>
+    request<ContactDetail>(`/contacts/${contactId}/applications/${applicationId}`, {
+      method: "DELETE",
+    }),
+  listApplicationContacts: (applicationId: number) =>
+    request<ApplicationContact[]>(`/applications/${applicationId}/contacts`),
+  previewContactSuggestions: () =>
+    request<ContactSuggestion[]>("/contacts/suggestions"),
+  confirmContactSuggestions: (items: ContactSuggestion[]) =>
+    request<{ created: number; linked: number }>("/contacts/suggestions/confirm", {
+      method: "POST",
+      body: JSON.stringify({ items }),
+    }),
+
+  // Interviews
+  listApplicationInterviews: (applicationId: number) =>
+    request<Interview[]>(`/applications/${applicationId}/interviews`),
+  listUpcomingInterviews: (limit = 5) =>
+    request<UpcomingInterview[]>(`/interviews?upcoming=true&limit=${limit}`),
+  createInterview: (applicationId: number, data: InterviewInput) =>
+    request<Interview>(`/applications/${applicationId}/interviews`, {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
+  updateInterview: (id: number, data: Partial<InterviewInput>) =>
+    request<Interview>(`/interviews/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(data),
+    }),
+  deleteInterview: (id: number) =>
+    request<{ message: string }>(`/interviews/${id}`, { method: "DELETE" }),
+  // The only way an email's proposed time becomes an interview.
+  confirmInterviewSuggestion: (
+    suggestionId: number,
+    data: InterviewInput & { application_id?: number | null }
+  ) =>
+    request<Interview>(`/suggestions/${suggestionId}/confirm-interview`, {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
+  interviewIcsUrl: (id: number) => `${BASE}/interviews/${id}/ics`,
+  interviewCalendarUrl: () => `${BASE}/interviews/calendar.ics`,
 
   // Backup
   backupUrl: () => `${BASE}/backup`,

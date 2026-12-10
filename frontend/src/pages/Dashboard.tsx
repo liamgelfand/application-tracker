@@ -16,6 +16,8 @@ import { TagChips } from "../components/TagChip";
 import BulkBar from "../components/BulkBar";
 import ViewsBar from "../components/ViewsBar";
 import { DEFAULT_VIEW_CONFIG, SORT_LABELS, sortApplications } from "../lib/views";
+import UpcomingInterviews from "../components/UpcomingInterviews";
+import WeeklyDigest from "../components/WeeklyDigest";
 
 type View = "board" | "table";
 
@@ -327,18 +329,18 @@ export default function Dashboard() {
     queryKey: ["emailAccounts"],
     queryFn: () => api.listEmailAccounts(),
   });
+  // Runs in the background; SyncToast shows progress and refreshes the
+  // board once it finishes.
   const syncAll = useMutation({
-    mutationFn: async () => {
-      for (const a of emailAccounts.filter((x) => x.active)) {
-        await api.syncEmailAccount(a.id);
-      }
-    },
-    onSettled: () => {
-      queryClient.invalidateQueries({ queryKey: ["emailAccounts"] });
-      queryClient.invalidateQueries({ queryKey: ["suggestions"] });
-      queryClient.invalidateQueries({ queryKey: ["applications"] });
-    },
+    mutationFn: () => api.syncAllEmailAccounts(),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: ["syncProgress"] }),
   });
+  const { data: syncProgress } = useQuery({
+    queryKey: ["syncProgress"],
+    queryFn: () => api.getSyncProgress(),
+    refetchInterval: (q) => (q.state.data?.running ? 700 : 5000),
+  });
+  const syncing = syncAll.isPending || !!syncProgress?.running;
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [importMsg, setImportMsg] = useState<string | null>(null);
 
@@ -380,6 +382,12 @@ export default function Dashboard() {
   const { data: settings } = useQuery({
     queryKey: ["settings"],
     queryFn: () => api.getSettings(),
+  });
+
+  const { data: digest } = useQuery({
+    queryKey: ["digest"],
+    queryFn: () => api.getDigest(),
+    refetchInterval: 300000,
   });
 
   const staleIds = new Set(reminders.map((r) => r.id));
@@ -527,11 +535,11 @@ export default function Dashboard() {
           {emailAccounts.some((a) => a.active) && (
             <button
               className="btn-secondary"
-              disabled={syncAll.isPending}
+              disabled={syncing}
               onClick={() => syncAll.mutate()}
               title={syncAll.error ? (syncAll.error as Error).message : undefined}
             >
-              {syncAll.isPending ? "Syncing..." : "Sync Now"}
+              {syncing ? "Syncing..." : "Sync Now"}
             </button>
           )}
           <a className="btn-secondary" href={api.exportUrl("csv")}>
@@ -583,6 +591,9 @@ export default function Dashboard() {
       </div>
 
       <DuplicateBanner />
+
+      {digest && <WeeklyDigest digest={digest} />}
+      <UpcomingInterviews />
 
       {reminders.length > 0 && (
         <div className="alert alert-info" style={{ marginBottom: 14 }}>

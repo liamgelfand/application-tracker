@@ -16,7 +16,10 @@ from .api import (
     analytics,
     applications,
     backup,
+    contacts,
+    digest,
     emails,
+    interviews,
     parse,
     settings,
     suggestions,
@@ -31,6 +34,7 @@ from .ports import APP_ID, server_port
 from .scheduler import shutdown as shutdown_scheduler
 from .scheduler import start as start_scheduler
 from .services import sync_progress
+from .services.email import idle
 from .services.llm.service import get_active_provider
 from .services.settings_service import get_poll_interval
 from .version import __version__
@@ -57,9 +61,11 @@ async def lifespan(app: FastAPI):
     finally:
         db.close()
     start_scheduler(interval)
+    idle.start()
     try:
         yield
     finally:
+        idle.shutdown()
         shutdown_scheduler()
 
 
@@ -86,7 +92,13 @@ app.add_middleware(
 )
 
 app.include_router(applications.router)
+app.include_router(contacts.application_router)
+app.include_router(contacts.router)
+app.include_router(interviews.application_router)
+app.include_router(interviews.router)
+app.include_router(interviews.suggestion_router)
 app.include_router(analytics.router)
+app.include_router(digest.router)
 app.include_router(parse.router)
 app.include_router(emails.router)
 app.include_router(suggestions.router)

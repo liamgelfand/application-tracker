@@ -7,9 +7,10 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..db import get_db
-from ..models import Suggestion, SuggestionStatus
+from ..models import Suggestion, SuggestionKind, SuggestionStatus
 from ..schemas import (
     MessageOut,
+    ProposedInterviewOut,
     SuggestionApproveIn,
     SuggestionBulkIn,
     SuggestionOut,
@@ -17,6 +18,16 @@ from ..schemas import (
 from ..services.suggestion_service import apply_suggestion
 
 router = APIRouter(prefix="/api/suggestions", tags=["suggestions"])
+
+
+def _proposals(payload: dict) -> list[ProposedInterviewOut]:
+    out = []
+    for raw in payload.get("proposals") or []:
+        try:
+            out.append(ProposedInterviewOut.model_validate(raw))
+        except ValueError:
+            continue  # a malformed entry shouldn't hide the rest of the queue
+    return out
 
 
 def _to_out(suggestion: Suggestion) -> SuggestionOut:
@@ -42,6 +53,7 @@ def _to_out(suggestion: Suggestion) -> SuggestionOut:
         email_snippet=suggestion.email_snippet,
         email_date=suggestion.email_date,
         created_at=suggestion.created_at,
+        proposed_interviews=_proposals(payload),
     )
 
 
@@ -72,7 +84,10 @@ def bulk_approve(
     pending = [
         s
         for s in (db.get(Suggestion, sid) for sid in payload.ids)
-        if s is not None and s.status == SuggestionStatus.pending
+        if s is not None
+        and s.status == SuggestionStatus.pending
+        # Times need a human to pick one; see confirm-interview.
+        and s.kind != SuggestionKind.interview_time
     ]
     # Apply in email order regardless of the order ids arrived in.
     pending.sort(key=_chronological)
@@ -107,6 +122,11 @@ def approve_suggestion(
         raise HTTPException(status_code=404, detail="Suggestion not found")
     if suggestion.status != SuggestionStatus.pending:
         raise HTTPException(status_code=409, detail="Suggestion already resolved")
+    if suggestion.kind == SuggestionKind.interview_time:
+        raise HTTPException(
+            status_code=400,
+            detail="Interview times are confirmed with confirm-interview, not approved",
+        )
     apply_suggestion(
         db,
         suggestion,

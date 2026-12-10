@@ -2,12 +2,25 @@ from __future__ import annotations
 
 import email
 import imaplib
+import logging
+import re
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from email.header import decode_header, make_header
 from email.utils import parsedate_to_datetime
 
 from bs4 import BeautifulSoup
+
+from .oauth import xoauth2_string
+
+logger = logging.getLogger("tracker.imap")
+
+# Fetch at most this many bytes per message. Text parts come first in nearly
+# all mail, so a capped fetch keeps the readable body while skipping the bulk
+# of large attachments.
+MAX_FETCH_BYTES = 1024 * 1024
+
+_SIZE_RE = re.compile(rb"RFC822\.SIZE (\d+)")
 
 
 @dataclass
@@ -37,8 +50,10 @@ def _extract_body(msg: email.message.Message) -> str:
     if msg.is_multipart():
         for part in msg.walk():
             ctype = part.get_content_type()
+            if ctype not in ("text/plain", "text/html"):
+                continue  # never decode images, PDFs and other binary parts
             disp = str(part.get("Content-Disposition") or "")
-            if "attachment" in disp:
+            if "attachment" in disp or part.get_filename():
                 continue
             try:
                 payload = part.get_payload(decode=True)
@@ -71,15 +86,50 @@ def _extract_body(msg: email.message.Message) -> str:
     return ""
 
 
+def _xoauth2_responder(username: str, access_token: str):
+    """AUTHENTICATE callback: the token once, then an empty reply.
+
+    On failure the server sends a JSON error as a second challenge and waits
+    for an empty response before answering NO.
+    """
+    sent = False
+
+    def respond(_challenge: bytes) -> bytes:
+        nonlocal sent
+        if sent:
+            return b""
+        sent = True
+        return xoauth2_string(username, access_token)
+
+    return respond
+
+
 def _connect(
-    host: str, port: int, username: str, password: str, use_ssl: bool
+    host: str,
+    port: int,
+    username: str,
+    password: str,
+    use_ssl: bool,
+    *,
+    oauth_token: str | None = None,
 ) -> imaplib.IMAP4:
+    """Open and authenticate: XOAUTH2 with an OAuth token, LOGIN otherwise."""
     # Timeout so a bad network/DNS can't hang the whole app on startup sync.
     if use_ssl:
         conn: imaplib.IMAP4 = imaplib.IMAP4_SSL(host, port, timeout=30)
     else:
         conn = imaplib.IMAP4(host, port, timeout=30)
-    conn.login(username, password)
+    try:
+        if oauth_token:
+            conn.authenticate("XOAUTH2", _xoauth2_responder(username, oauth_token))
+        else:
+            conn.login(username, password)
+    except Exception:
+        try:
+            conn.shutdown()
+        except Exception:  # noqa: BLE001
+            pass
+        raise
     return conn
 
 
@@ -90,9 +140,11 @@ def test_connection(
     password: str,
     use_ssl: bool,
     folder: str = "INBOX",
+    *,
+    oauth_token: str | None = None,
 ) -> tuple[bool, str]:
     try:
-        conn = _connect(host, port, username, password, use_ssl)
+        conn = _connect(host, port, username, password, use_ssl, oauth_token=oauth_token)
     except Exception as exc:  # noqa: BLE001
         return False, f"Login failed: {exc}"
     try:
@@ -109,6 +161,27 @@ def test_connection(
             pass
 
 
+def _uid_validity(conn: imaplib.IMAP4) -> int | None:
+    """UIDVALIDITY reported by the last SELECT, if the server sent one."""
+    try:
+        _, data = conn.response("UIDVALIDITY")
+        if data and data[0] is not None:
+            return int(data[0])
+    except (ValueError, TypeError):
+        pass
+    return None
+
+
+def _message_size(msg_data: list) -> int | None:
+    for item in msg_data:
+        for piece in item if isinstance(item, tuple) else (item,):
+            if isinstance(piece, (bytes, bytearray)):
+                match = _SIZE_RE.search(piece)
+                if match:
+                    return int(match.group(1))
+    return None
+
+
 def fetch_new_emails(
     host: str,
     port: int,
@@ -118,15 +191,31 @@ def fetch_new_emails(
     folder: str,
     last_seen_uid: int | None,
     limit: int = 25,
-) -> tuple[list[FetchedEmail], int | None]:
-    """Fetch emails with UID greater than last_seen_uid. Returns (emails, max_uid)."""
-    conn = _connect(host, port, username, password, use_ssl)
+    uid_validity: int | None = None,
+    *,
+    oauth_token: str | None = None,
+) -> tuple[list[FetchedEmail], int | None, int | None]:
+    """Fetch emails with UID greater than last_seen_uid.
+
+    Returns (emails, max_uid, uid_validity). If the folder's UIDVALIDITY no
+    longer matches the one passed in, the old UIDs mean nothing, so the
+    cursor is ignored and the most recent mail is fetched as on a first sync.
+    """
+    conn = _connect(host, port, username, password, use_ssl, oauth_token=oauth_token)
     results: list[FetchedEmail] = []
-    max_uid = last_seen_uid
     try:
         status, _ = conn.select(folder, readonly=True)
         if status != "OK":
-            return [], last_seen_uid
+            return [], last_seen_uid, uid_validity
+
+        current_validity = _uid_validity(conn)
+        if (
+            uid_validity is not None
+            and current_validity is not None
+            and current_validity != uid_validity
+        ):
+            last_seen_uid = None
+        max_uid = last_seen_uid
 
         if last_seen_uid:
             search_criteria = f"UID {last_seen_uid + 1}:*"
@@ -134,7 +223,7 @@ def fetch_new_emails(
             search_criteria = "ALL"
         status, data = conn.uid("search", None, search_criteria)
         if status != "OK" or not data or not data[0]:
-            return [], last_seen_uid
+            return [], last_seen_uid, current_validity
 
         uids = [int(x) for x in data[0].split()]
         if last_seen_uid is None:
@@ -149,12 +238,21 @@ def fetch_new_emails(
         for uid in uids:
             if last_seen_uid is not None and uid <= last_seen_uid:
                 continue
-            status, msg_data = conn.uid("fetch", str(uid), "(RFC822)")
+            # PEEK so a read-only sync never marks mail as \Seen.
+            status, msg_data = conn.uid(
+                "fetch", str(uid), f"(RFC822.SIZE BODY.PEEK[]<0.{MAX_FETCH_BYTES}>)"
+            )
             if status != "OK" or not msg_data or not msg_data[0]:
                 continue
-            raw = msg_data[0][1]
+            raw = msg_data[0][1] if isinstance(msg_data[0], tuple) else None
             if not isinstance(raw, (bytes, bytearray)):
                 continue
+            size = _message_size(msg_data)
+            if size is not None and size > MAX_FETCH_BYTES:
+                logger.info(
+                    "uid=%s is %s bytes; analyzing only the first %s",
+                    uid, size, MAX_FETCH_BYTES,
+                )
             msg = email.message_from_bytes(raw)
             received: datetime | None = None
             if msg.get("Date"):
@@ -176,7 +274,7 @@ def fetch_new_emails(
             )
             max_uid = uid if max_uid is None else max(max_uid, uid)
 
-        return results, max_uid
+        return results, max_uid, current_validity
     finally:
         try:
             conn.logout()

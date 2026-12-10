@@ -102,11 +102,12 @@ def test_search_escapes_like_wildcards(client):
     assert names("acme") == {"Acme_Co", "AcmeXCo"}
 
 
-def test_patch_null_required_fields_ignored(client):
+def test_patch_null_required_fields_rejected(client):
     a = _app(client, "Acme")
     r = client.patch(
         f"/api/applications/{a['id']}",
         json={"company": None, "status": None, "notes": "n"},
     )
-    assert r.status_code == 200
-    assert r.json()["company"] == "Acme" and r.json()["status"] == "applied"
+    assert r.status_code == 422
+    got = client.get(f"/api/applications/{a['id']}").json()
+    assert got["company"] == "Acme" and got["status"] == "applied"

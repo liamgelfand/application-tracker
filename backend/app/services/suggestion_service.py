@@ -19,6 +19,12 @@ from ..models import (
     SuggestionStatus,
 )
 from .email.prefilter import is_otp_or_verification
+from .interview_extract import (
+    extract_proposed_times,
+    extract_video_link,
+    guess_kind,
+    looks_like_interview,
+)
 from .status_inference import refine_suggested_status
 
 # Pipeline order. Used to reject backwards moves when an older email is
@@ -481,6 +487,86 @@ def build_suggestion_from_analysis(
     )
 
 
+# Statuses an email can carry while still being about a conversation to schedule.
+_SCHEDULING_STATUSES = {
+    None,
+    ApplicationStatus.phone_screen,
+    ApplicationStatus.interview,
+}
+
+
+def build_interview_suggestion(
+    db: Session,
+    analysis: dict,
+    *,
+    sender: str,
+    subject: str,
+    body: str,
+    email_date: datetime | None = None,
+    application_id: int | None = None,
+) -> Suggestion | None:
+    """A pending interview_time suggestion when the email proposes times, else None.
+
+    The suggestion only carries the proposals. The user picks one and confirms it
+    (api/interviews.py); nothing here, or in apply_suggestion, creates an interview.
+    """
+    if not analysis.get("is_job_related"):
+        return None
+    if _coerce_status(analysis.get("suggested_status")) not in _SCHEDULING_STATUSES:
+        return None
+    text = f"{subject}\n{body}"
+    if not looks_like_interview(text):
+        return None
+    proposals = extract_proposed_times(text, email_date)
+    if not proposals:
+        return None
+
+    link = extract_video_link(body)
+    kind = guess_kind(text, link)
+    company = analysis.get("company") or _company_from_sender(sender)
+    title = analysis.get("title")
+    if _is_placeholder_title(title):
+        title = None
+    job_id = analysis.get("job_id") or extract_job_id(subject, body)
+    if application_id is None:
+        existing = _find_existing_application(db, company, title, job_id)
+        application_id = existing.id if existing is not None else None
+
+    payload = {
+        "company": company,
+        "title": title,
+        "job_id": job_id if isinstance(job_id, str) else None,
+        "proposals": [
+            {
+                "local": p.local.isoformat(),
+                "timezone": p.timezone,
+                "scheduled_at": p.scheduled_at.isoformat() if p.scheduled_at else None,
+                "duration_minutes": p.duration_minutes,
+                "kind": kind,
+                "video_link": link,
+            }
+            for p in proposals
+        ],
+    }
+    count = len(proposals)
+    return Suggestion(
+        application_id=application_id,
+        kind=SuggestionKind.interview_time,
+        status=SuggestionStatus.pending,
+        summary=(
+            f"Interview time proposed by {company or 'the employer'}"
+            if count == 1
+            else f"{count} interview times proposed by {company or 'the employer'}"
+        ),
+        payload=json.dumps(payload),
+        confidence=analysis.get("confidence"),
+        email_subject=subject,
+        email_sender=sender,
+        email_snippet=body[:500],
+        email_date=email_date,
+    )
+
+
 def apply_suggestion(
     db: Session,
     suggestion: Suggestion,
@@ -491,6 +577,9 @@ def apply_suggestion(
     status_override: ApplicationStatus | None = None,
 ) -> Application | None:
     """Apply a suggestion's change. Returns the affected application (if any)."""
+    if suggestion.kind == SuggestionKind.interview_time:
+        # Needs the user to pick a time; see confirm_interview in api/interviews.py.
+        return None
     if is_otp_or_verification(
         suggestion.email_subject or "", suggestion.email_snippet or ""
     ):

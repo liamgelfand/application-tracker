@@ -11,11 +11,26 @@ POLL_INTERVAL_KEY = "email_poll_interval_seconds"
 MIN_CONFIDENCE_KEY = "min_suggestion_confidence"
 FOLLOW_UP_DAYS_KEY = "follow_up_days"
 HIDDEN_BOARD_KEY = "hidden_board_statuses"
+FOLLOW_UP_BY_STATUS_KEY = "follow_up_days_by_status"
+AUTO_GHOST_ENABLED_KEY = "auto_ghost_enabled"
+AUTO_GHOST_DAYS_KEY = "auto_ghost_days"
 
 MIN_POLL_INTERVAL = 60
 MAX_POLL_INTERVAL = 86400
 DEFAULT_MIN_CONFIDENCE = 70
 DEFAULT_FOLLOW_UP_DAYS = 14
+DEFAULT_AUTO_GHOST_DAYS = 45
+MIN_DAYS = 1
+MAX_DAYS = 365
+# Stages still waiting on the employer: they get follow-up reminders and can be
+# auto-ghosted. Everything else (saved, offer, and the closed statuses) is never
+# touched.
+FOLLOW_UP_STATUSES = (
+    ApplicationStatus.applied,
+    ApplicationStatus.online_assessment,
+    ApplicationStatus.phone_screen,
+    ApplicationStatus.interview,
+)
 DEFAULT_HIDDEN_BOARD_STATUSES = [
     ApplicationStatus.phone_screen,
     ApplicationStatus.rejected,
@@ -90,6 +105,91 @@ def get_follow_up_days(db: Session, default: int = DEFAULT_FOLLOW_UP_DAYS) -> in
 def set_follow_up_days(db: Session, value: int) -> int:
     value = max(1, min(365, int(value)))
     set_setting(db, FOLLOW_UP_DAYS_KEY, str(value))
+    return value
+
+
+def _check_days(value: int) -> int:
+    value = int(value)
+    if not MIN_DAYS <= value <= MAX_DAYS:
+        raise ValueError(f"Days must be between {MIN_DAYS} and {MAX_DAYS}")
+    return value
+
+
+def get_follow_up_overrides(db: Session) -> dict[ApplicationStatus, int]:
+    """Per-stage follow-up windows the user set explicitly (no fallbacks)."""
+    raw = get_setting(db, FOLLOW_UP_BY_STATUS_KEY)
+    if raw is None:
+        return {}
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    out: dict[ApplicationStatus, int] = {}
+    for key, value in data.items():
+        try:
+            status = ApplicationStatus(key)
+            days = _check_days(value)
+        except (TypeError, ValueError):
+            continue
+        if status in FOLLOW_UP_STATUSES:
+            out[status] = days
+    return out
+
+
+def set_follow_up_overrides(
+    db: Session, updates: dict[ApplicationStatus, int | None]
+) -> dict[ApplicationStatus, int]:
+    """Merge per-stage windows into the stored ones; None clears a stage.
+
+    Raises ValueError for a stage that has no follow-ups or days outside 1-365.
+    """
+    current = get_follow_up_overrides(db)
+    for status, days in updates.items():
+        status = ApplicationStatus(status)
+        if status not in FOLLOW_UP_STATUSES:
+            raise ValueError(f"No follow-up reminders for status '{status.value}'")
+        if days is None:
+            current.pop(status, None)
+        else:
+            current[status] = _check_days(days)
+    set_setting(
+        db,
+        FOLLOW_UP_BY_STATUS_KEY,
+        json.dumps({s.value: d for s, d in current.items()}),
+    )
+    return current
+
+
+def get_follow_up_thresholds(db: Session) -> dict[ApplicationStatus, int]:
+    """Effective window per follow-up stage, falling back to follow_up_days."""
+    fallback = get_follow_up_days(db)
+    overrides = get_follow_up_overrides(db)
+    return {s: overrides.get(s, fallback) for s in FOLLOW_UP_STATUSES}
+
+
+def get_auto_ghost_enabled(db: Session) -> bool:
+    return get_setting(db, AUTO_GHOST_ENABLED_KEY, "false") == "true"
+
+
+def set_auto_ghost_enabled(db: Session, value: bool) -> None:
+    set_setting(db, AUTO_GHOST_ENABLED_KEY, "true" if value else "false")
+
+
+def get_auto_ghost_days(db: Session) -> int:
+    raw = get_setting(db, AUTO_GHOST_DAYS_KEY)
+    if raw is None:
+        return DEFAULT_AUTO_GHOST_DAYS
+    try:
+        return _check_days(int(raw))
+    except ValueError:
+        return DEFAULT_AUTO_GHOST_DAYS
+
+
+def set_auto_ghost_days(db: Session, value: int) -> int:
+    value = _check_days(value)
+    set_setting(db, AUTO_GHOST_DAYS_KEY, str(value))
     return value
 
 

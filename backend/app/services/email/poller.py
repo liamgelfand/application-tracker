@@ -3,17 +3,21 @@ from __future__ import annotations
 import logging
 from datetime import datetime, timezone
 
-from sqlalchemy import select
+from sqlalchemy import literal, or_, select, update
 from sqlalchemy.orm import Session
 
 from ...core.security import decrypt
 from ...db import SessionLocal
 from ...models import EmailAccount, ProcessedEmail
-from .. import sync_progress
+from .. import sync_lock, sync_progress
 from ..llm.service import LLMError, get_active_provider
 from ..settings_service import get_auto_apply, get_min_confidence
-from ..suggestion_service import apply_suggestion, build_suggestion_from_analysis
-from . import imap_client
+from ..suggestion_service import (
+    apply_suggestion,
+    build_interview_suggestion,
+    build_suggestion_from_analysis,
+)
+from . import imap_client, oauth
 from .analyzer import analyze_email
 
 logger = logging.getLogger("tracker.poller")
@@ -24,6 +28,16 @@ _MAX_LLM_FAILURES = 2
 
 # Upper bound on back-to-back batches in one sync (25 mails each).
 _MAX_DRAIN_BATCHES = 40
+
+# INFO logs carry only a subject prefix; full subject/sender go to DEBUG.
+_LOG_SUBJECT_CHARS = 40
+
+
+def _short(subject: str | None) -> str:
+    subject = subject or ""
+    if len(subject) <= _LOG_SUBJECT_CHARS:
+        return subject
+    return subject[:_LOG_SUBJECT_CHARS] + "…"
 
 
 def sync_account(
@@ -38,6 +52,7 @@ def sync_account(
     can't leave the UI showing a sync that will never finish.
     """
     try:
+        sync_progress.begin(account.id, account.name)
         total = _sync_account(db, account, fetch_limit=fetch_limit)
         # A full batch means more mail is waiting; keep draining until caught up.
         for _ in range(_MAX_DRAIN_BATCHES):
@@ -80,12 +95,23 @@ def _sync_account(
         "aborted": False,
     }
 
-    password = decrypt(account.password_encrypted)
-    if not password:
-        logger.warning("Account %s has no stored password; skipping.", account.id)
-        stats["skipped"] = "no_password"
-        sync_progress.fail("Account has no stored password")
-        return stats
+    oauth_token: str | None = None
+    if oauth.is_oauth(account):
+        password = ""
+        try:
+            oauth_token = oauth.get_access_token(db, account)
+        except oauth.OAuthError as exc:
+            logger.warning("Account %s can't authenticate: %s", account.id, exc)
+            stats["skipped"] = "oauth"
+            sync_progress.fail(str(exc))
+            return stats
+    else:
+        password = decrypt(account.password_encrypted)
+        if not password:
+            logger.warning("Account %s has no stored password; skipping.", account.id)
+            stats["skipped"] = "no_password"
+            sync_progress.fail("Account has no stored password")
+            return stats
 
     if get_active_provider(db) is None:
         logger.warning(
@@ -97,7 +123,7 @@ def _sync_account(
         return stats
 
     try:
-        emails, _fetch_max_uid = imap_client.fetch_new_emails(
+        emails, _fetch_max_uid, uid_validity = imap_client.fetch_new_emails(
             host=account.imap_host,
             port=account.imap_port,
             username=account.username,
@@ -106,10 +132,25 @@ def _sync_account(
             folder=account.folder,
             last_seen_uid=account.last_seen_uid,
             limit=fetch_limit,
+            uid_validity=account.uid_validity,
+            oauth_token=oauth_token,
         )
     except Exception as exc:  # noqa: BLE001
         sync_progress.fail(str(exc))
         raise
+
+    if uid_validity is not None and uid_validity != account.uid_validity:
+        if account.uid_validity is not None:
+            logger.warning(
+                "UIDVALIDITY of %r on account %s changed (%s -> %s); "
+                "old UIDs are void, resetting last_seen_uid (was %s)",
+                account.folder, account.id, account.uid_validity, uid_validity,
+                account.last_seen_uid,
+            )
+            _retire_processed_uids(db, account)
+            account.last_seen_uid = None
+        account.uid_validity = uid_validity
+        db.commit()
 
     # Process in UID order so we can advance last_seen only through a
     # contiguous success prefix (failures must not skip ahead).
@@ -126,20 +167,25 @@ def _sync_account(
     saw_failure = False
 
     for idx, msg in enumerate(emails, start=1):
+        # Message-ID also counts, so mail renumbered by a UIDVALIDITY change
+        # isn't sent to the LLM a second time.
+        seen = [ProcessedEmail.message_uid == str(msg.uid)]
+        if msg.message_id:
+            seen.append(ProcessedEmail.message_id == msg.message_id)
         already = db.execute(
-            select(ProcessedEmail).where(
-                ProcessedEmail.account_id == account.id,
-                ProcessedEmail.message_uid == str(msg.uid),
-            )
-        ).scalar_one_or_none()
+            select(ProcessedEmail.id)
+            .where(ProcessedEmail.account_id == account.id, or_(*seen))
+            .limit(1)
+        ).first()
         if already:
             if not saw_failure:
                 advance_to = msg.uid
             continue
 
         sync_progress.tick(idx, subject=msg.subject)
-        logger.info(
-            "Analyzing uid=%s subject=%r from=%r", msg.uid, msg.subject, msg.sender
+        logger.info("Analyzing uid=%s subject=%r", msg.uid, _short(msg.subject))
+        logger.debug(
+            "uid=%s full subject=%r from=%r", msg.uid, msg.subject, msg.sender
         )
 
         # End the read transaction before analyze/LLM so API requests aren't blocked.
@@ -157,7 +203,7 @@ def _sync_account(
         except LLMError as exc:
             logger.warning(
                 "LLM analysis failed for uid %s (%r): %s — will retry next sync",
-                msg.uid, msg.subject, exc,
+                msg.uid, _short(msg.subject), exc,
             )
             llm_failed = True
             analysis = {}
@@ -165,7 +211,8 @@ def _sync_account(
             # One malformed email must not take down the sync thread and leave
             # the UI showing a sync that never finishes.
             logger.exception(
-                "Unexpected error analyzing uid %s (%r): %s", msg.uid, msg.subject, exc
+                "Unexpected error analyzing uid %s (%r): %s",
+                msg.uid, _short(msg.subject), exc,
             )
             llm_failed = True
             analysis = {}
@@ -177,13 +224,13 @@ def _sync_account(
 
         if not llm_failed and analysis:
             logger.info(
-                "uid=%s → is_job_related=%s kind=%s confidence=%s summary=%r",
+                "uid=%s → is_job_related=%s kind=%s confidence=%s",
                 msg.uid,
                 analysis.get("is_job_related"),
                 analysis.get("kind"),
                 analysis.get("confidence"),
-                analysis.get("summary"),
             )
+            logger.debug("uid=%s summary=%r", msg.uid, analysis.get("summary"))
 
         if analysis.get("is_job_related"):
             is_job_related = True
@@ -210,6 +257,19 @@ def _sync_account(
                     if auto_apply:
                         apply_suggestion(db, suggestion)
                         stats["applied"] += 1
+                # Proposed interview times always wait for the user's confirmation.
+                interview = build_interview_suggestion(
+                    db,
+                    analysis,
+                    sender=msg.sender,
+                    subject=msg.subject,
+                    body=msg.body,
+                    email_date=msg.received_at,
+                    application_id=suggestion.application_id if suggestion else None,
+                )
+                if interview is not None:
+                    db.add(interview)
+                    db.flush()
 
         # If the LLM failed / couldn't classify, don't mark as processed and
         # don't advance last_seen_uid past this message.
@@ -254,8 +314,38 @@ def _sync_account(
     return stats
 
 
+def _retire_processed_uids(db: Session, account: EmailAccount) -> None:
+    """Prefix old markers' UIDs with the previous UIDVALIDITY.
+
+    The rows stay for the timeline, but can no longer collide with the
+    server's new numbering.
+    """
+    db.execute(
+        update(ProcessedEmail)
+        .where(
+            ProcessedEmail.account_id == account.id,
+            ~ProcessedEmail.message_uid.contains(":"),
+        )
+        .values(
+            message_uid=literal(f"{account.uid_validity}:") + ProcessedEmail.message_uid
+        )
+    )
+
+
 def sync_all_accounts() -> None:
-    """Scheduler entry point: sync every active account."""
+    """Scheduler entry point. Skips the run if another sync or a restore is
+    already in progress."""
+    if not sync_lock.try_acquire():
+        logger.info("A sync or restore is already running; skipping scheduled sync.")
+        return
+    try:
+        sync_active_accounts()
+    finally:
+        sync_lock.release()
+
+
+def sync_active_accounts() -> None:
+    """Sync every active account. The caller must hold the sync lock."""
     db = SessionLocal()
     try:
         accounts = (

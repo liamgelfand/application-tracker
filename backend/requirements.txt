@@ -1,15 +1,17 @@
-fastapi==0.115.6
-uvicorn[standard]==0.34.0
-sqlalchemy==2.0.36
-pydantic==2.10.4
-pydantic-settings==2.7.1
+fastapi==0.165.2
+uvicorn[standard]==0.55.0
+sqlalchemy==2.1.10
+alembic==1.18.4
+pydantic==2.14.4
+pydantic-settings==2.16.4
 litellm==1.55.9
-apscheduler==3.11.0
-cryptography==44.0.0
-python-dotenv==1.0.1
-beautifulsoup4==4.12.3
-email-validator==2.2.0
-python-multipart==0.0.20
+apscheduler==3.11.3
+cryptography==51.0.1
+python-dotenv==1.2.4
+beautifulsoup4==4.15.0
+email-validator==2.4.0
+python-multipart==0.0.34
+tzdata==2026.6  # IANA zones for interviews; Windows and slim images ship none
 pystray==0.19.5
 Pillow==11.1.0
 pywebview==6.2.1; sys_platform == "win32"

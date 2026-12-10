@@ -87,3 +87,111 @@ def test_dismissed_follow_up_stays_hidden_until_app_changes(client):
     assert [a["id"] for a in client.get("/api/applications/reminders").json()] == [app_id]
     assert client.post(f"/api/applications/{app_id}/dismiss-follow-up").status_code == 200
     assert client.get("/api/applications/reminders").json() == []
+
+
+def test_patch_rejects_null_or_blank_required_fields(client):
+    app_id = client.post(
+        "/api/applications",
+        json={"company": "Acme", "title": "SWE", "location": "NYC"},
+    ).json()["id"]
+
+    for body in (
+        {"company": None},
+        {"title": None},
+        {"status": None},
+        {"company": "   "},
+        {"title": ""},
+    ):
+        r = client.patch(f"/api/applications/{app_id}", json=body)
+        assert r.status_code == 422, body
+
+    # Optional fields may still be cleared with an explicit null.
+    r = client.patch(f"/api/applications/{app_id}", json={"location": None})
+    assert r.status_code == 200
+    assert r.json()["location"] is None
+    assert r.json()["company"] == "Acme"
+
+
+def test_search_treats_like_wildcards_literally(client):
+    for company in ("100% Remote", "1000 Remote", "foo_bar", "fooXbar"):
+        client.post("/api/applications", json={"company": company, "title": "SWE"})
+
+    def search(term):
+        r = client.get("/api/applications", params={"search": term})
+        return sorted(a["company"] for a in r.json())
+
+    assert search("100%") == ["100% Remote"]
+    assert search("foo_bar") == ["foo_bar"]
+    assert search("%") == ["100% Remote"]
+    assert search("remote") == ["100% Remote", "1000 Remote"]
+
+
+def test_list_applications_limit_offset(client):
+    ids = [
+        client.post(
+            "/api/applications", json={"company": f"Co{i}", "title": "Dev"}
+        ).json()["id"]
+        for i in range(5)
+    ]
+    full = [a["id"] for a in client.get("/api/applications").json()]
+    assert sorted(full) == sorted(ids)  # no limit -> everything, as before
+
+    page1 = [a["id"] for a in client.get("/api/applications?limit=2").json()]
+    page2 = [a["id"] for a in client.get("/api/applications?limit=2&offset=2").json()]
+    page3 = [a["id"] for a in client.get("/api/applications?limit=2&offset=4").json()]
+    assert page1 + page2 + page3 == full
+    assert client.get("/api/applications?limit=0").status_code == 422
+    assert client.get("/api/applications?offset=-1").status_code == 422
+
+
+def test_related_emails_filters_by_company(client):
+    from datetime import datetime
+
+    from app.db import SessionLocal
+    from app.models import EmailAccount, ProcessedEmail
+
+    app = client.post(
+        "/api/applications", json={"company": "AT&T Labs", "title": "Dev"}
+    ).json()
+    db = SessionLocal()
+    try:
+        acct = EmailAccount(name="a", imap_host="h", username="u")
+        db.add(acct)
+        db.flush()
+        rows = [
+            ("Your AT&T Labs interview", "jobs@att.com", True),
+            ("Globex offer", "AT&T Labs <hr@att.com>", True),
+            ("Unrelated newsletter", "news@example.com", True),
+            ("AT&T Labs promo", "promo@att.com", False),
+        ]
+        for i, (subject, sender, job) in enumerate(rows):
+            db.add(
+                ProcessedEmail(
+                    account_id=acct.id,
+                    message_uid=str(i),
+                    subject=subject,
+                    sender=sender,
+                    is_job_related=job,
+                    created_at=datetime(2020, 1, 1),
+                )
+            )
+        # Older matches beyond a 200-row window of unrelated mail still show up.
+        for i in range(250):
+            db.add(
+                ProcessedEmail(
+                    account_id=acct.id,
+                    message_uid=f"n{i}",
+                    subject=f"Noise {i}",
+                    sender="x@example.com",
+                    is_job_related=True,
+                )
+            )
+        db.commit()
+    finally:
+        db.close()
+
+    related = client.get(f"/api/applications/{app['id']}").json()["related_emails"]
+    assert sorted(r["subject"] for r in related) == [
+        "Globex offer",
+        "Your AT&T Labs interview",
+    ]

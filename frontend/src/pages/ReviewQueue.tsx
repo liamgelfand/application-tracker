@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api/client";
 import type { ApplicationStatus, Suggestion } from "../api/types";
+import InterviewSuggestionCard from "../components/InterviewSuggestionCard";
 import { STATUSES, STATUS_LABELS } from "../lib/statuses";
 
 function kindLabel(s: Suggestion): string {
@@ -46,10 +47,13 @@ export default function ReviewQueue() {
   const [selected, setSelected] = useState<Set<number>>(new Set());
   const [drafts, setDrafts] = useState<Record<number, Draft>>({});
 
-  const { data: suggestions = [], isLoading } = useQuery({
+  const { data: pending = [], isLoading } = useQuery({
     queryKey: ["suggestions", "pending"],
     queryFn: () => api.listSuggestions("pending"),
   });
+  // Interview times are confirmed one by one, never in bulk.
+  const suggestions = pending.filter((s) => s.kind !== "interview_time");
+  const interviewTimes = pending.filter((s) => s.kind === "interview_time");
 
   const invalidate = () => {
     queryClient.invalidateQueries({ queryKey: ["suggestions"] });
@@ -147,7 +151,7 @@ export default function ReviewQueue() {
 
       {isLoading ? (
         <div className="empty">Loading...</div>
-      ) : suggestions.length === 0 ? (
+      ) : pending.length === 0 ? (
         <div className="empty">
           <p>Nothing to review.</p>
           <p className="muted">
@@ -157,6 +161,9 @@ export default function ReviewQueue() {
         </div>
       ) : (
         <div className="grid-cards">
+          {interviewTimes.map((s) => (
+            <InterviewSuggestionCard key={s.id} suggestion={s} />
+          ))}
           {suggestions.map((s) => {
             const d = getDraft(s);
             return (

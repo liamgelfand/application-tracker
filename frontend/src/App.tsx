@@ -1,7 +1,8 @@
 import { useEffect, useRef } from "react";
 import { NavLink, Route, Routes } from "react-router-dom";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api/client";
+import { DIGEST_NOTIFIED_KEY, digestSummary, shouldNotifyDigest } from "./lib/digest";
 import Dashboard from "./pages/Dashboard";
 import AddApplication from "./pages/AddApplication";
 import ApplicationDetail from "./pages/ApplicationDetail";
@@ -9,15 +10,33 @@ import EditApplication from "./pages/EditApplication";
 import Analytics from "./pages/Analytics";
 import ReviewQueue from "./pages/ReviewQueue";
 import FollowUps from "./pages/FollowUps";
+import Contacts from "./pages/Contacts";
+import ContactDetail from "./pages/ContactDetail";
 import Settings from "./pages/Settings";
 import CommandPalette from "./components/CommandPalette";
 
-function SyncToast() {
+export function SyncToast() {
   const { data: progress } = useQuery({
     queryKey: ["syncProgress"],
     queryFn: () => api.getSyncProgress(),
     refetchInterval: (q) => (q.state.data?.running ? 700 : 5000),
   });
+
+  // Syncs run in the background, so refresh what they change once one ends.
+  // Keyed on the server's finished-run counter rather than seeing `running`
+  // flip, so a sync that starts and ends between two polls still refreshes.
+  const queryClient = useQueryClient();
+  const lastFinished = useRef<number | null>(null);
+  const finished = progress?.finished;
+  useEffect(() => {
+    if (finished === undefined) return;
+    if (lastFinished.current !== null && finished !== lastFinished.current) {
+      queryClient.invalidateQueries({ queryKey: ["emailAccounts"] });
+      queryClient.invalidateQueries({ queryKey: ["suggestions"] });
+      queryClient.invalidateQueries({ queryKey: ["applications"] });
+    }
+    lastFinished.current = finished;
+  }, [finished, queryClient]);
 
   if (!progress) return null;
   if (!progress.running && progress.phase !== "error") return null;
@@ -80,6 +99,31 @@ function Sidebar() {
     prevCount.current = pendingCount;
   }, [pendingCount]);
 
+  // Weekly digest as a desktop notification, at most once every 7 days.
+  const { data: digest } = useQuery({
+    queryKey: ["digest"],
+    queryFn: () => api.getDigest(),
+    refetchInterval: 3600000,
+  });
+  useEffect(() => {
+    if (
+      !digest ||
+      typeof Notification === "undefined" ||
+      Notification.permission !== "granted"
+    ) {
+      return;
+    }
+    const now = Date.now();
+    const last = localStorage.getItem(DIGEST_NOTIFIED_KEY);
+    if (last && !shouldNotifyDigest(last, now)) return;
+    if (last) {
+      new Notification("Your week in job applications", {
+        body: digestSummary(digest),
+      });
+    }
+    localStorage.setItem(DIGEST_NOTIFIED_KEY, new Date(now).toISOString());
+  }, [digest]);
+
   return (
     <aside className="sidebar">
       <div className="brand">
@@ -103,6 +147,9 @@ function Sidebar() {
       <NavLink to="/follow-ups" className="nav-link">
         Follow-ups
         {reminderCount > 0 && <span className="nav-badge">{reminderCount}</span>}
+      </NavLink>
+      <NavLink to="/contacts" className="nav-link">
+        Contacts
       </NavLink>
       <NavLink to="/settings" className="nav-link">
         Settings
@@ -131,6 +178,8 @@ export default function App() {
           <Route path="/applications/:id/edit" element={<EditApplication />} />
           <Route path="/review" element={<ReviewQueue />} />
           <Route path="/follow-ups" element={<FollowUps />} />
+          <Route path="/contacts" element={<Contacts />} />
+          <Route path="/contacts/:id" element={<ContactDetail />} />
           <Route path="/settings" element={<Settings />} />
         </Routes>
       </main>

@@ -5,6 +5,9 @@ import type { ApplicationStatus } from "../api/types";
 import { STATUSES, STATUS_LABELS } from "../lib/statuses";
 import StatusBadge from "../components/StatusBadge";
 import TagEditor from "../components/TagEditor";
+import ResearchPanel from "../components/ResearchPanel";
+import ContactsPanel from "../components/ContactsPanel";
+import InterviewsPanel from "../components/InterviewsPanel";
 
 export default function ApplicationDetail() {
   const { id } = useParams();
@@ -176,6 +179,19 @@ export default function ApplicationDetail() {
               </div>
             )}
           </div>
+
+          <InterviewsPanel key={`interviews-${app.id}`} applicationId={app.id} />
+
+          <ContactsPanel key={`contacts-${app.id}`} applicationId={app.id} />
+
+          <ResearchPanel
+            key={app.id}
+            app={app}
+            onApplied={(updated) => {
+              queryClient.setQueryData(["application", appId], updated);
+              queryClient.invalidateQueries({ queryKey: ["applications"] });
+            }}
+          />
 
           <div className="card">
             <strong>Private notes</strong>

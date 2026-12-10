@@ -4,7 +4,7 @@ import csv
 import io
 import json
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile
 from fastapi.responses import Response
@@ -16,7 +16,9 @@ from sqlalchemy.orm.attributes import flag_modified
 from ..db import get_db
 from ..models import (
     Application,
+    ApplicationContact,
     ApplicationStatus,
+    Contact,
     DismissedDuplicate,
     EventSource,
     ProcessedEmail,
@@ -36,12 +38,22 @@ from ..schemas import (
     DuplicateGroupOut,
     DuplicatePairIn,
     EmailActivityOut,
+    FollowUpDraftIn,
+    FollowUpDraftOut,
+    FollowUpReminderOut,
     MergeApplicationsIn,
     MessageOut,
+    ResearchApplyIn,
+    ResearchFieldDiff,
+    ResearchProposalOut,
+    ResearchRequest,
     StatusEventOut,
     TagOut,
 )
-from ..services.settings_service import get_follow_up_days
+from ..services import research
+from ..services.follow_up_draft import build_draft
+from ..services.llm.service import LLMError, LLMNotConfigured
+from ..services.follow_ups import due_follow_ups
 from ..services.suggestion_service import is_placeholder_title, normalize_label
 
 router = APIRouter(prefix="/api/applications", tags=["applications"])
@@ -57,9 +69,12 @@ EXPORT_FIELDS = [
     "skills",
     "notes",
     "contact_email",
+    "job_id",
     "date_applied",
     "description",
 ]
+
+_MAX_IMPORT_BYTES = 10 * 1024 * 1024
 
 
 def _escape_like(value: str) -> str:
@@ -72,8 +87,11 @@ def list_applications(
     status: ApplicationStatus | None = None,
     search: str | None = Query(None, max_length=200),
     tag_id: list[int] = Query(default=[], max_length=20),
+    limit: int | None = Query(None, ge=1, le=1000),
+    offset: int = Query(0, ge=0),
     db: Session = Depends(get_db),
 ) -> list[Application]:
+    """List applications, newest activity first. Unpaged unless `limit` is set."""
     stmt = select(Application).options(selectinload(Application.tags))
     if status is not None:
         stmt = stmt.where(Application.status == status)
@@ -95,7 +113,12 @@ def list_applications(
                 )
             )
         )
-    stmt = stmt.order_by(Application.updated_at.desc())
+    # id breaks updated_at ties so pages don't overlap or skip rows.
+    stmt = stmt.order_by(Application.updated_at.desc(), Application.id.desc())
+    if offset:
+        stmt = stmt.offset(offset)
+    if limit is not None:
+        stmt = stmt.limit(limit)
     return list(db.execute(stmt).scalars().all())
 
 
@@ -162,13 +185,24 @@ def export_applications(
     )
 
 
-def _coerce_status(value: str | None) -> ApplicationStatus:
-    if not value:
+def _coerce_status(value: str | None) -> ApplicationStatus | None:
+    """Parse a status; None when it is set but not one we know."""
+    if not value or not value.strip():
         return ApplicationStatus.saved
     try:
         return ApplicationStatus(value.strip().lower())
     except ValueError:
-        return ApplicationStatus.saved
+        return None
+
+
+def _import_key(
+    company: str, title: str, job_id: str | None, date_applied: datetime | None
+) -> tuple:
+    """What makes an imported row the same application as an existing one."""
+    if date_applied is not None:
+        # SQLite hands datetimes back naive; compare like with like.
+        date_applied = date_applied.replace(tzinfo=None)
+    return (company, title, (job_id or "").strip(), date_applied)
 
 
 def _coerce_date(value: str | None) -> datetime | None:
@@ -180,14 +214,6 @@ def _coerce_date(value: str | None) -> datetime | None:
         except ValueError:
             continue
     return None
-
-
-_FOLLOW_UP_STATUSES = {
-    ApplicationStatus.applied,
-    ApplicationStatus.online_assessment,
-    ApplicationStatus.phone_screen,
-    ApplicationStatus.interview,
-}
 
 
 def _normalize_company(text: str) -> str:
@@ -238,9 +264,19 @@ def _related_emails(db: Session, app: Application) -> list[EmailActivityOut]:
     # Fuzzy inbox match only for distinctive company names (never "Entry").
     norm = _normalize_company(app.company or "")
     if norm and len(norm) >= 5 and norm not in _GENERIC_COMPANY_MATCH:
+        # Coarse SQL prefilter: the company's alphanumeric chunks in order, so
+        # "AT&T" -> "%AT%T%". The token check below makes the final call.
+        chunks = re.findall(r"[A-Za-z0-9]+", app.company or "")
+        pattern = "%" + "%".join(chunks) + "%"
         recent = db.execute(
             select(ProcessedEmail)
-            .where(ProcessedEmail.is_job_related.is_(True))
+            .where(
+                ProcessedEmail.is_job_related.is_(True),
+                or_(
+                    ProcessedEmail.subject.ilike(pattern),
+                    ProcessedEmail.sender.ilike(pattern),
+                ),
+            )
             .order_by(ProcessedEmail.created_at.desc())
             .limit(200)
         ).scalars().all()
@@ -300,29 +336,19 @@ def _detail_out(db: Session, app: Application) -> ApplicationDetailOut:
     )
 
 
-@router.get("/reminders", response_model=list[ApplicationOut])
-def list_follow_up_reminders(db: Session = Depends(get_db)) -> list[Application]:
-    """Applications awaiting a reply longer than the configured follow-up window."""
-    days = get_follow_up_days(db)
-    cutoff = datetime.now(timezone.utc) - timedelta(days=days)
-    apps = db.execute(
-        select(Application)
-        .where(Application.status.in_(_FOLLOW_UP_STATUSES))
-        .order_by(Application.updated_at.asc())
-    ).scalars().all()
-    due: list[Application] = []
-    for app in apps:
-        updated = app.updated_at
-        if updated is None:
-            continue
-        if updated.tzinfo is None:
-            updated = updated.replace(tzinfo=timezone.utc)
-        if updated > cutoff:
-            continue
-        if app.follow_up_dismissed_at == app.updated_at:
-            continue
-        due.append(app)
-    return due
+@router.get("/reminders", response_model=list[FollowUpReminderOut])
+def list_follow_up_reminders(db: Session = Depends(get_db)) -> list[FollowUpReminderOut]:
+    """Applications awaiting a reply longer than their stage's follow-up window."""
+    return [
+        FollowUpReminderOut.model_validate(
+            {
+                **ApplicationOut.model_validate(app).model_dump(),
+                "days_waiting": days,
+                "threshold_days": threshold,
+            }
+        )
+        for app, days, threshold in due_follow_ups(db)
+    ]
 
 
 @router.post("/{app_id}/dismiss-follow-up", response_model=MessageOut)
@@ -336,6 +362,98 @@ def dismiss_follow_up(app_id: int, db: Session = Depends(get_db)) -> MessageOut:
     flag_modified(app, "updated_at")
     db.commit()
     return MessageOut(message="Follow-up dismissed")
+
+
+@router.post("/{app_id}/follow-up-draft", response_model=FollowUpDraftOut)
+def follow_up_draft(
+    app_id: int, payload: FollowUpDraftIn | None = None, db: Session = Depends(get_db)
+) -> FollowUpDraftOut:
+    """Draft a follow-up email. Nothing is sent; the UI offers copy / mailto."""
+    app = db.get(Application, app_id)
+    if app is None:
+        raise HTTPException(status_code=404, detail="Application not found")
+    contact = None
+    contact_id = payload.contact_id if payload else None
+    if contact_id is not None:
+        contact = db.get(Contact, contact_id)
+        if contact is None:
+            raise HTTPException(status_code=404, detail="Contact not found")
+    return build_draft(db, app, contact)
+
+
+@router.post("/{app_id}/research", response_model=ResearchProposalOut)
+def research_application(
+    app_id: int, payload: ResearchRequest | None = None, db: Session = Depends(get_db)
+) -> ResearchProposalOut:
+    """Fetch the listing and propose fields to fill. Changes nothing by itself."""
+    app = db.get(Application, app_id)
+    if app is None:
+        raise HTTPException(status_code=404, detail="Application not found")
+    payload = payload or ResearchRequest()
+    url = (payload.url or "").strip() or (app.url or "").strip()
+    if not url:
+        raise HTTPException(
+            status_code=400, detail="No listing URL on this application; paste one to research"
+        )
+    try:
+        parsed, final_url = research.research_url(db, url)
+    except research.ResearchError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=str(exc)) from exc
+    except LLMNotConfigured as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except LLMError as exc:
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    fields, diff = research.build_proposal(app, parsed, final_url, overwrite=payload.overwrite)
+    return ResearchProposalOut(
+        source_url=final_url,
+        fields=fields,
+        diff=[ResearchFieldDiff(**d) for d in diff],
+    )
+
+
+@router.post("/{app_id}/research/apply", response_model=ApplicationDetailOut)
+def apply_research(
+    app_id: int, payload: ResearchApplyIn, db: Session = Depends(get_db)
+) -> ApplicationDetailOut:
+    """Write the fields the user accepted from a research proposal."""
+    app = db.get(Application, app_id)
+    if app is None:
+        raise HTTPException(status_code=404, detail="Application not found")
+    unknown = set(payload.fields) - set(research.RESEARCH_FIELDS)
+    if unknown:
+        raise HTTPException(
+            status_code=400, detail=f"Cannot apply research to: {', '.join(sorted(unknown))}"
+        )
+
+    applied: list[str] = []
+    for field in research.RESEARCH_FIELDS:
+        if field not in payload.fields:
+            continue
+        value = research.clean_value(field, payload.fields[field])
+        if value is None:
+            continue
+        # Never overwrite user data unless they explicitly ticked overwrite.
+        if not payload.overwrite and not research.is_empty_field(app, field):
+            continue
+        if (getattr(app, field) or "").strip() == value:
+            continue
+        setattr(app, field, value)
+        applied.append(field)
+
+    if applied:
+        source = f" from {payload.source_url}" if payload.source_url else ""
+        db.add(
+            StatusEvent(
+                application_id=app.id,
+                from_status=app.status,
+                to_status=app.status,
+                note=f"Research filled {', '.join(applied)}{source}",
+                source=EventSource.system,
+            )
+        )
+        db.commit()
+        db.refresh(app)
+    return _detail_out(db, app)
 
 
 def _title_overlap(a: str, b: str) -> float:
@@ -418,6 +536,35 @@ def _forget_dismissals(db: Session, app_id: int) -> None:
             or_(DismissedDuplicate.low_id == app_id, DismissedDuplicate.high_id == app_id)
         )
     )
+
+
+def _move_contact_links(db: Session, source_id: int, target_id: int) -> None:
+    """Re-point a merged application's contacts at the target, then drop the rest.
+
+    A contact already linked to the target keeps the target's label.
+    """
+    already = set(
+        db.execute(
+            select(ApplicationContact.contact_id).where(
+                ApplicationContact.application_id == target_id
+            )
+        ).scalars()
+    )
+    for link in db.execute(
+        select(ApplicationContact).where(ApplicationContact.application_id == source_id)
+    ).scalars():
+        if link.contact_id in already:
+            db.delete(link)
+        else:
+            db.add(
+                ApplicationContact(
+                    application_id=target_id,
+                    contact_id=link.contact_id,
+                    relationship_label=link.relationship_label,
+                )
+            )
+            db.delete(link)
+    db.flush()
 
 
 @router.get("/duplicates/dismissed", response_model=list[DismissedDuplicateOut])
@@ -514,6 +661,10 @@ def merge_applications(
         event.application_id = target.id
     for suggestion in list(source.suggestions):
         suggestion.application_id = target.id
+    for interview in list(source.interviews):
+        # Via the relationship, so deleting source doesn't cascade to them.
+        interview.application = target
+    _move_contact_links(db, source.id, target.id)
 
     # Prefer non-placeholder title/company and fill empty optional fields.
     if (not target.title or target.title.lower() == "unknown") and source.title:
@@ -567,7 +718,13 @@ def merge_applications(
 async def import_applications(
     file: UploadFile = File(...), db: Session = Depends(get_db)
 ) -> MessageOut:
-    raw = (await file.read()).decode("utf-8-sig", errors="replace")
+    data_bytes = await file.read(_MAX_IMPORT_BYTES + 1)
+    if len(data_bytes) > _MAX_IMPORT_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail=f"Import file is larger than {_MAX_IMPORT_BYTES // (1024 * 1024)} MB",
+        )
+    raw = data_bytes.decode("utf-8-sig", errors="replace")
     filename = (file.filename or "").lower()
 
     rows: list[dict] = []
@@ -580,7 +737,14 @@ async def import_applications(
     else:
         rows = list(csv.DictReader(io.StringIO(raw)))
 
+    existing = {
+        _import_key(a.company, a.title, a.job_id, a.date_applied)
+        for a in db.execute(select(Application)).scalars()
+    }
+
     imported = 0
+    duplicates = 0
+    unknown_status = 0
     for row in rows:
         if not isinstance(row, dict):
             continue
@@ -588,18 +752,34 @@ async def import_applications(
         title = (row.get("title") or "").strip()
         if not company and not title:
             continue
+        company = company or "Unknown"
+        title = title or "Unknown"
+        job_id = (row.get("job_id") or "").strip() or None
+        date_applied = _coerce_date(row.get("date_applied"))
+        key = _import_key(company, title, job_id, date_applied)
+        # Only rows already saved count: repeats within one file may be
+        # genuinely different (e.g. same role in two cities).
+        if key in existing:
+            duplicates += 1
+            continue
+
+        status = _coerce_status(row.get("status"))
+        if status is None:
+            unknown_status += 1
+            status = ApplicationStatus.saved
         app = Application(
-            company=company or "Unknown",
-            title=title or "Unknown",
+            company=company,
+            title=title,
             location=(row.get("location") or None),
             url=(row.get("url") or None),
             source=(row.get("source") or None),
             salary=(row.get("salary") or None),
-            status=_coerce_status(row.get("status")),
+            status=status,
             skills=(row.get("skills") or None),
             notes=(row.get("notes") or None),
             contact_email=(row.get("contact_email") or None),
-            date_applied=_coerce_date(row.get("date_applied")),
+            job_id=job_id,
+            date_applied=date_applied,
             description=(row.get("description") or None),
         )
         db.add(app)
@@ -616,7 +796,14 @@ async def import_applications(
         imported += 1
 
     db.commit()
-    return MessageOut(message=f"Imported {imported} application(s).")
+    message = f"Imported {imported} application(s)."
+    if duplicates:
+        message += f" Skipped {duplicates} duplicate(s) already in your list."
+    if unknown_status:
+        message += (
+            f" {unknown_status} row(s) had an unrecognized status and were set to Saved."
+        )
+    return MessageOut(message=message)
 
 
 @router.post("/bulk", response_model=BulkEditOut)
@@ -704,10 +891,6 @@ def update_application(
         raise HTTPException(status_code=404, detail="Application not found")
 
     data = payload.model_dump(exclude_unset=True)
-    # Required columns can't be cleared; an explicit null means "no change".
-    for required in ("company", "title", "status"):
-        if data.get(required, "") is None:
-            del data[required]
     status_note = data.pop("status_note", None)
     new_status = data.get("status")
 
@@ -736,6 +919,7 @@ def delete_application(app_id: int, db: Session = Depends(get_db)) -> MessageOut
     if app is None:
         raise HTTPException(status_code=404, detail="Application not found")
     _forget_dismissals(db, app.id)
+    db.execute(delete(ApplicationContact).where(ApplicationContact.application_id == app.id))
     db.delete(app)
     db.commit()
     return MessageOut(message="Application deleted")

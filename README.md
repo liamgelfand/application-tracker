@@ -38,14 +38,18 @@ Track your job search end to end. Paste a job listing and AI fills in the detail
 - **Kanban board + table** to track applications across stages: Saved, Applied, Online Assessment, Phone Screen, Interview, Offer, Rejected, Ghosted, Accepted.
 - **Paste-to-add**: paste any job listing and an LLM extracts the company, title, location, salary, URL, skills, and a summary. Review, then save.
 - **Browser extension**: capture the job listing on the page you're viewing in one click (see [`extension/`](extension/)).
-- **Inbox monitoring (IMAP)**: connect any email provider. A background job reads new mail, detects job-related messages (confirmations, recruiter outreach, interview invites, rejections), matches them to your applications, and proposes updates.
+- **Inbox monitoring (IMAP)**: connect any email provider. A background job reads new mail, detects job-related messages (confirmations, recruiter outreach, interview invites, rejections), matches them to your applications, and proposes updates. Sign in with an app password or with **OAuth for Gmail and Microsoft 365/Outlook.com**. Turn on **Instant sync** to use IMAP IDLE and pick up new mail within seconds.
+- **Research agent**: on an application's page, click **Research this listing** to fetch its posting (the saved URL or one you paste) and get a preview of missing details — title, location, salary, skills, description, link. Tick the fields you want and apply; fields you already filled are never replaced unless you opt in. Runs only when you click, with a 24h cache, rate limiting, and private-network URLs blocked.
 - **Review queue**: proposed changes wait for your approval by default (flip on auto-apply if you trust it).
 - **Drag-and-drop board** plus **desktop notifications** when new job emails need review.
 - **Analytics**: response rate, interview rate, offer rate, average days to response, and applications-per-week.
 - **CSV / JSON import and export** so you can bring in an existing spreadsheet or back up your data.
 - **Multiple AI providers, toggleable**: configure several providers with their own keys and models, and switch the active one anytime. Local models via Ollama are fully supported.
 - **Per-application timeline** recording every status change and email event.
-- **Secrets encrypted at rest**: API keys and email passwords are encrypted with a locally generated key.
+- **Follow-up reminders** with a default window plus optional per-stage windows (Applied, Online Assessment, Phone Screen, Interview; 1–365 days). Each reminder shows how long it has waited and which window applied.
+- **Auto-ghosting (off by default)**: once a day, and once at startup, applications in Applied / Online Assessment / Phone Screen / Interview with no timeline event, linked email, creation or application date in the last N days (default 45) move to Ghosted, with a system note on the timeline. Saved, Offer, and closed statuses are never touched. Applications whose follow-up reminder you dismissed are skipped until they change again. To undo, set the status back; that edit is recorded on the timeline and starts a fresh window.
+- **Weekly digest**: a dashboard card (and `GET /api/digest`) summarising the last 7 days: new applications, status changes, OAs / screens / interviews / offers reached, newly ghosted, pending review items, and follow-ups due. With desktop notifications on, you get it as a notification once a week.
+- **Secrets encrypted at rest**: API keys, email passwords and OAuth client secrets/tokens are encrypted with a locally generated key.
 
 ## Tech stack
 
@@ -106,6 +110,7 @@ Run `make help` to see all available commands.
    - You can add several and use **Set Active** to switch between them anytime.
 3. (Optional) Under **Monitored Inboxes**, add an IMAP account and click **Test Connection**.
    - For Gmail/Outlook, create an **app password** (not your normal password) and use that.
+   - Or choose **Sign in with Google / Microsoft** to use OAuth with your own OAuth client. See [docs/oauth.md](docs/oauth.md) for how to create one.
    - Common IMAP hosts: `imap.gmail.com` (993), `outlook.office365.com` (993).
 4. Go to **Add Application**, paste a job listing, and click **Parse with AI**.
 

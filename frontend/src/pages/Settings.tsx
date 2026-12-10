@@ -1,7 +1,14 @@
 import { useRef, useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "../api/client";
-import type { ApplicationStatus, EmailAccount, LLMProvider } from "../api/types";
+import type {
+  AppSettings,
+  AppSettingsUpdate,
+  ApplicationStatus,
+  EmailAccount,
+  EmailAuthType,
+  LLMProvider,
+} from "../api/types";
 import { DEFAULT_HIDDEN_BOARD_STATUSES, STATUSES, STATUS_COLORS, STATUS_LABELS } from "../lib/statuses";
 import Modal from "../components/Modal";
 
@@ -189,7 +196,23 @@ function ProviderModal({ onClose }: { onClose: () => void }) {
   );
 }
 
-function EmailModal({ onClose }: { onClose: () => void }) {
+const AUTH_METHODS: Record<EmailAuthType, { label: string; provider?: string; host?: string }> = {
+  password: { label: "Password / app password" },
+  oauth_google: { label: "Sign in with Google (OAuth)", provider: "Google", host: "imap.gmail.com" },
+  oauth_microsoft: {
+    label: "Sign in with Microsoft (OAuth)",
+    provider: "Microsoft",
+    host: "outlook.office365.com",
+  },
+};
+
+function EmailModal({
+  onClose,
+  onSignIn,
+}: {
+  onClose: () => void;
+  onSignIn: (accountId: number) => void;
+}) {
   const queryClient = useQueryClient();
   const [form, setForm] = useState({
     name: "",
@@ -199,6 +222,10 @@ function EmailModal({ onClose }: { onClose: () => void }) {
     password: "",
     use_ssl: true,
     folder: "INBOX",
+    auth_type: "password" as EmailAuthType,
+    oauth_client_id: "",
+    oauth_client_secret: "",
+    instant_sync: false,
   });
   const [testResult, setTestResult] = useState<{ ok: boolean; message: string } | null>(
     null
@@ -206,6 +233,18 @@ function EmailModal({ onClose }: { onClose: () => void }) {
   const [error, setError] = useState<string | null>(null);
 
   const set = (k: string, v: unknown) => setForm({ ...form, [k]: v });
+  const isOAuth = form.auth_type !== "password";
+  const method = AUTH_METHODS[form.auth_type];
+
+  const setAuthType = (authType: EmailAuthType) => {
+    const knownHosts = Object.values(AUTH_METHODS).map((m) => m.host);
+    // Fill in the provider's IMAP host unless the user typed their own.
+    const host =
+      !form.imap_host || knownHosts.includes(form.imap_host)
+        ? AUTH_METHODS[authType].host ?? form.imap_host
+        : form.imap_host;
+    setForm({ ...form, auth_type: authType, imap_host: host });
+  };
 
   const test = useMutation({
     mutationFn: () => api.testEmailConnection(form),
@@ -214,9 +253,15 @@ function EmailModal({ onClose }: { onClose: () => void }) {
   });
 
   const create = useMutation({
-    mutationFn: () => api.createEmailAccount(form),
-    onSuccess: () => {
+    mutationFn: () => {
+      const { password, oauth_client_id, oauth_client_secret, ...rest } = form;
+      return api.createEmailAccount(
+        isOAuth ? { ...rest, oauth_client_id, oauth_client_secret } : { ...rest, password }
+      );
+    },
+    onSuccess: (account) => {
       queryClient.invalidateQueries({ queryKey: ["emailAccounts"] });
+      if (isOAuth) onSignIn(account.id);
       onClose();
     },
     onError: (e: Error) => setError(e.message),
@@ -237,6 +282,20 @@ function EmailModal({ onClose }: { onClose: () => void }) {
           onChange={(e) => set("name", e.target.value)}
           placeholder="Personal Gmail"
         />
+      </div>
+      <div className="field">
+        <label htmlFor="authType">Sign-in method</label>
+        <select
+          id="authType"
+          value={form.auth_type}
+          onChange={(e) => setAuthType(e.target.value as EmailAuthType)}
+        >
+          {(Object.keys(AUTH_METHODS) as EmailAuthType[]).map((key) => (
+            <option key={key} value={key}>
+              {AUTH_METHODS[key].label}
+            </option>
+          ))}
+        </select>
       </div>
       <div className="row">
         <div className="field" style={{ flex: 2 }}>
@@ -263,14 +322,41 @@ function EmailModal({ onClose }: { onClose: () => void }) {
           onChange={(e) => set("username", e.target.value)}
         />
       </div>
-      <div className="field">
-        <label>Password / app password</label>
-        <input
-          type="password"
-          value={form.password}
-          onChange={(e) => set("password", e.target.value)}
-        />
-      </div>
+      {isOAuth ? (
+        <>
+          <div className="field">
+            <label htmlFor="oauthClientId">OAuth client ID</label>
+            <input
+              id="oauthClientId"
+              value={form.oauth_client_id}
+              onChange={(e) => set("oauth_client_id", e.target.value)}
+            />
+          </div>
+          <div className="field">
+            <label htmlFor="oauthClientSecret">
+              Client secret{" "}
+              {form.auth_type === "oauth_google"
+                ? "(required for Google desktop clients)"
+                : "(leave blank for a public client)"}
+            </label>
+            <input
+              id="oauthClientSecret"
+              type="password"
+              value={form.oauth_client_secret}
+              onChange={(e) => set("oauth_client_secret", e.target.value)}
+            />
+          </div>
+        </>
+      ) : (
+        <div className="field">
+          <label>Password / app password</label>
+          <input
+            type="password"
+            value={form.password}
+            onChange={(e) => set("password", e.target.value)}
+          />
+        </div>
+      )}
       <div className="row">
         <div className="field">
           <label>Folder</label>
@@ -291,23 +377,43 @@ function EmailModal({ onClose }: { onClose: () => void }) {
           </label>
         </div>
       </div>
+      <div className="field switch-row">
+        <input
+          type="checkbox"
+          id="instantSync"
+          checked={form.instant_sync}
+          onChange={(e) => set("instant_sync", e.target.checked)}
+        />
+        <label htmlFor="instantSync" style={{ margin: 0 }}>
+          Instant sync (watch the folder with IMAP IDLE)
+        </label>
+      </div>
       <p className="muted" style={{ fontSize: 12 }}>
-        Tip: for Gmail/Outlook use an app password, not your login password.
+        {isOAuth
+          ? `Use your own OAuth client: see docs/oauth.md for how to create one. ` +
+            `Saving opens the ${method.provider} sign-in page in your browser.`
+          : "Tip: for Gmail/Outlook use an app password, not your login password."}
       </p>
       <div className="modal-actions">
-        <button
-          className="btn-secondary"
-          disabled={test.isPending}
-          onClick={() => test.mutate()}
-        >
-          {test.isPending ? "Testing..." : "Test Connection"}
-        </button>
+        {!isOAuth && (
+          <button
+            className="btn-secondary"
+            disabled={test.isPending}
+            onClick={() => test.mutate()}
+          >
+            {test.isPending ? "Testing..." : "Test Connection"}
+          </button>
+        )}
         <button
           className="btn-primary"
           disabled={create.isPending}
           onClick={() => create.mutate()}
         >
-          {create.isPending ? "Saving..." : "Add Account"}
+          {create.isPending
+            ? "Saving..."
+            : isOAuth
+              ? `Save & Sign in with ${method.provider}`
+              : "Add Account"}
         </button>
       </div>
     </Modal>
@@ -530,6 +636,112 @@ function BackupCard() {
   );
 }
 
+const FOLLOW_UP_STAGES: ApplicationStatus[] = [
+  "applied",
+  "online_assessment",
+  "phone_screen",
+  "interview",
+];
+const STAGE_DAY_OPTIONS = [3, 5, 7, 10, 14, 21, 30, 45, 60];
+const GHOST_DAY_OPTIONS = [21, 30, 45, 60, 90, 120];
+
+/** Preset choices plus the saved value when it isn't one of them. */
+function withCurrent(options: number[], current: number | undefined): number[] {
+  return current === undefined || options.includes(current)
+    ? options
+    : [...options, current].sort((a, b) => a - b);
+}
+
+export function FollowUpSettings({ settings }: { settings: AppSettings | undefined }) {
+  const queryClient = useQueryClient();
+  const save = useMutation({
+    mutationFn: (data: AppSettingsUpdate) => api.updateSettings(data),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ["settings"] });
+      queryClient.invalidateQueries({ queryKey: ["reminders"] });
+      queryClient.invalidateQueries({ queryKey: ["digest"] });
+    },
+  });
+  const fallback = settings?.follow_up_days ?? 14;
+  const overrides = settings?.follow_up_days_by_status ?? {};
+  const ghostDays = settings?.auto_ghost_days ?? 45;
+
+  return (
+    <>
+      <div style={{ marginTop: 18 }}>
+        <div>Per-stage reminder windows</div>
+        <p className="muted" style={{ margin: "4px 0 8px", fontSize: 13 }}>
+          Later stages often deserve a shorter wait. Stages left on Default use
+          the window above.
+        </p>
+        {FOLLOW_UP_STAGES.map((stage) => (
+          <div className="flex-between" key={stage} style={{ marginTop: 6 }}>
+            <label htmlFor={`follow-up-${stage}`} style={{ fontSize: 13 }}>
+              {STATUS_LABELS[stage]}
+            </label>
+            <select
+              id={`follow-up-${stage}`}
+              style={{ maxWidth: 180 }}
+              value={overrides[stage] ?? ""}
+              onChange={(e) =>
+                save.mutate({
+                  follow_up_days_by_status: {
+                    [stage]: e.target.value === "" ? null : Number(e.target.value),
+                  },
+                })
+              }
+            >
+              <option value="">Default ({fallback} days)</option>
+              {withCurrent(STAGE_DAY_OPTIONS, overrides[stage]).map((v) => (
+                <option key={v} value={v}>
+                  {v} days
+                </option>
+              ))}
+            </select>
+          </div>
+        ))}
+      </div>
+      <div className="flex-between" style={{ marginTop: 18 }}>
+        <div>
+          <div>Auto-mark as Ghosted</div>
+          <p className="muted" style={{ margin: "4px 0 0", fontSize: 13 }}>
+            Once a day, move Applied / Online Assessment / Phone Screen /
+            Interview apps with no events or emails for this long to Ghosted.
+            Dismissed follow-ups are skipped. Undo by setting the status back.
+          </p>
+        </div>
+        <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
+          <select
+            aria-label="Days of silence before ghosting"
+            style={{ maxWidth: 140 }}
+            value={ghostDays}
+            onChange={(e) => save.mutate({ auto_ghost_days: Number(e.target.value) })}
+          >
+            {withCurrent(GHOST_DAY_OPTIONS, ghostDays).map((v) => (
+              <option key={v} value={v}>
+                {v} days
+              </option>
+            ))}
+          </select>
+          <label className="switch-row">
+            <input
+              type="checkbox"
+              aria-label="Auto-mark as Ghosted"
+              checked={settings?.auto_ghost_enabled ?? false}
+              onChange={(e) => save.mutate({ auto_ghost_enabled: e.target.checked })}
+            />
+          </label>
+        </div>
+      </div>
+      {save.error && (
+        <div className="alert alert-error" style={{ marginTop: 10 }}>
+          {(save.error as Error).message}
+        </div>
+      )}
+    </>
+  );
+}
+
 export default function Settings() {
   const queryClient = useQueryClient();
   const [showProviderModal, setShowProviderModal] = useState(false);
@@ -539,9 +751,16 @@ export default function Settings() {
     queryKey: ["providers"],
     queryFn: () => api.listProviders(),
   });
+  // Consent URLs opened for accounts still waiting on their OAuth sign-in.
+  const [signInUrls, setSignInUrls] = useState<Record<number, string>>({});
   const { data: accounts = [] } = useQuery({
     queryKey: ["emailAccounts"],
     queryFn: () => api.listEmailAccounts(),
+    // Sign-in finishes in the browser; poll until the account reports it.
+    refetchInterval: (q) =>
+      (q.state.data ?? []).some((a) => signInUrls[a.id] && !a.has_oauth_token)
+        ? 3000
+        : false,
   });
   const { data: settings } = useQuery({
     queryKey: ["settings"],
@@ -565,37 +784,54 @@ export default function Settings() {
     mutationFn: (id: number) => api.deleteEmailAccount(id),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: ["emailAccounts"] }),
   });
+  const signIn = useMutation({
+    mutationFn: (id: number) => api.startEmailOAuth(id),
+    onSuccess: ({ auth_url }, id) => {
+      // The desktop window hands new windows to the default browser.
+      window.open(auth_url, "_blank", "noopener");
+      setSignInUrls((urls) => ({ ...urls, [id]: auth_url }));
+    },
+    onError: (e: Error) => window.alert(e.message),
+  });
+  const testAccount = useMutation({
+    mutationFn: (id: number) => api.testSavedEmailAccount(id),
+    onSuccess: (res) => window.alert(res.message),
+    onError: (e: Error) => window.alert(e.message),
+  });
+  const setInstantSync = useMutation({
+    mutationFn: ({ id, value }: { id: number; value: boolean }) =>
+      api.updateEmailAccount(id, { instant_sync: value }),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: ["emailAccounts"] }),
+    onError: (e: Error) => window.alert(e.message),
+  });
+  // Syncs return as soon as they start; the progress poll (and SyncToast)
+  // reports how they end and refreshes accounts/suggestions afterwards.
+  const syncStarted = () =>
+    queryClient.invalidateQueries({ queryKey: ["syncProgress"] });
   const syncAccount = useMutation({
     mutationFn: (id: number) => api.syncEmailAccount(id),
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["emailAccounts"] });
-      queryClient.invalidateQueries({ queryKey: ["suggestions"] });
-    },
+    onSuccess: syncStarted,
+    onError: (e: Error) => window.alert(e.message),
   });
   const catchUpAccount = useMutation({
     mutationFn: (id: number) => api.catchUpEmailAccount(id, 75),
     onSuccess: (res) => {
-      queryClient.invalidateQueries({ queryKey: ["emailAccounts"] });
-      queryClient.invalidateQueries({ queryKey: ["suggestions"] });
+      syncStarted();
       window.alert(res.message);
     },
     onError: (e: Error) => window.alert(e.message),
   });
   const resetAccount = useMutation({
-    mutationFn: async (id: number) => {
-      await api.resetEmailAccount(id);
-      return api.syncEmailAccount(id);
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ["emailAccounts"] });
-      queryClient.invalidateQueries({ queryKey: ["suggestions"] });
-    },
+    mutationFn: (id: number) => api.resetEmailAccount(id, true),
+    onSuccess: syncStarted,
+    onError: (e: Error) => window.alert(e.message),
   });
   const { data: syncProgress } = useQuery({
     queryKey: ["syncProgress"],
     queryFn: () => api.getSyncProgress(),
     refetchInterval: (q) => (q.state.data?.running ? 800 : 4000),
   });
+  const syncBusy = !!syncProgress?.running;
 
   const toggleAutoApply = useMutation({
     mutationFn: (value: boolean) =>
@@ -778,25 +1014,73 @@ export default function Settings() {
                     <strong>{a.name}</strong>
                     <div className="muted" style={{ fontSize: 13, marginTop: 4 }}>
                       {a.username} · {a.imap_host}
+                      {a.auth_type !== "password" &&
+                        ` · ${AUTH_METHODS[a.auth_type].provider} sign-in: ${
+                          a.has_oauth_token ? "connected" : "not signed in"
+                        }`}
                     </div>
                     <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>
                       {a.last_synced_at
                         ? `Last synced ${new Date(a.last_synced_at).toLocaleString()}`
                         : "Not synced yet"}
                     </div>
+                    {signInUrls[a.id] && !a.has_oauth_token && (
+                      <div className="muted" style={{ fontSize: 12, marginTop: 2 }}>
+                        Waiting for you to finish signing in.{" "}
+                        <a href={signInUrls[a.id]} target="_blank" rel="noreferrer">
+                          Open the sign-in page
+                        </a>{" "}
+                        if it didn't open.
+                      </div>
+                    )}
+                    <label
+                      className="switch-row"
+                      style={{ fontSize: 13, marginTop: 6 }}
+                      title="Keep a connection open (IMAP IDLE) and sync as soon as mail arrives."
+                    >
+                      <input
+                        type="checkbox"
+                        checked={a.instant_sync}
+                        disabled={setInstantSync.isPending}
+                        onChange={(e) =>
+                          setInstantSync.mutate({ id: a.id, value: e.target.checked })
+                        }
+                      />
+                      Instant sync
+                    </label>
                   </div>
                   <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                    {a.auth_type !== "password" && (
+                      <button
+                        className={a.has_oauth_token ? "btn-secondary" : "btn-primary"}
+                        disabled={signIn.isPending}
+                        onClick={() => signIn.mutate(a.id)}
+                      >
+                        {a.has_oauth_token
+                          ? "Sign in again"
+                          : `Sign in with ${AUTH_METHODS[a.auth_type].provider}`}
+                      </button>
+                    )}
                     <button
                       className="btn-secondary"
-                      disabled={syncAccount.isPending}
+                      disabled={testAccount.isPending}
+                      onClick={() => testAccount.mutate(a.id)}
+                    >
+                      {testAccount.isPending ? "Testing..." : "Test"}
+                    </button>
+                    <button
+                      className="btn-secondary"
+                      disabled={syncAccount.isPending || syncBusy}
                       onClick={() => syncAccount.mutate(a.id)}
                     >
-                      {syncAccount.isPending ? "Syncing..." : "Sync Now"}
+                      {syncAccount.isPending || (syncBusy && syncProgress?.account_id === a.id)
+                        ? "Syncing..."
+                        : "Sync Now"}
                     </button>
                     <button
                       className="btn-primary"
                       title="Re-scan recent mail. Already-classified emails are skipped (no Claude cost)."
-                      disabled={catchUpAccount.isPending}
+                      disabled={catchUpAccount.isPending || syncBusy}
                       onClick={() => catchUpAccount.mutate(a.id)}
                     >
                       {catchUpAccount.isPending ? "Catching up…" : "Catch up missed"}
@@ -804,7 +1088,7 @@ export default function Settings() {
                     <button
                       className="btn-secondary"
                       title="Deletes the last 10 processed markers and re-runs Claude on them. Costs credits."
-                      disabled={resetAccount.isPending}
+                      disabled={resetAccount.isPending || syncBusy}
                       onClick={() => {
                         if (
                           confirm(
@@ -949,7 +1233,8 @@ export default function Settings() {
             <div>Follow-up reminder after</div>
             <p className="muted" style={{ margin: "4px 0 0", fontSize: 13 }}>
               Highlight Applied / Online Assessment / Phone Screen / Interview
-              apps with no update for this many days.
+              apps with no update for this many days, unless a stage has its
+              own window below.
             </p>
           </div>
           <select
@@ -964,6 +1249,7 @@ export default function Settings() {
             ))}
           </select>
         </div>
+        <FollowUpSettings settings={settings} />
       </div>
 
       <UpdatesCard />
@@ -972,7 +1258,12 @@ export default function Settings() {
       {showProviderModal && (
         <ProviderModal onClose={() => setShowProviderModal(false)} />
       )}
-      {showEmailModal && <EmailModal onClose={() => setShowEmailModal(false)} />}
+      {showEmailModal && (
+        <EmailModal
+          onClose={() => setShowEmailModal(false)}
+          onSignIn={(id) => signIn.mutate(id)}
+        />
+      )}
     </div>
   );
 }

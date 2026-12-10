@@ -13,7 +13,9 @@ from sqlalchemy import (
     String,
     Table,
     Text,
+    TypeDecorator,
     UniqueConstraint,
+    false,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -22,6 +24,29 @@ from .db import Base
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+class UTCDateTime(TypeDecorator):
+    """Timezone-aware datetimes on SQLite, which drops tzinfo.
+
+    Values are stored as naive UTC and come back as aware UTC. Writing a naive
+    datetime is a bug in the caller, so it raises instead of guessing a zone.
+    """
+
+    impl = DateTime(timezone=True)
+    cache_ok = True
+
+    def process_bind_param(self, value, dialect):
+        if value is None:
+            return None
+        if value.tzinfo is None:
+            raise ValueError("naive datetime; a timezone is required")
+        return value.astimezone(timezone.utc).replace(tzinfo=None)
+
+    def process_result_value(self, value, dialect):
+        if value is None:
+            return None
+        return value.replace(tzinfo=timezone.utc)
 
 
 class ApplicationStatus(str, enum.Enum):
@@ -52,6 +77,9 @@ class SuggestionKind(str, enum.Enum):
     status_change = "status_change"
     new_application = "new_application"
     note = "note"
+    # A proposed interview time found in an email. Never applied automatically:
+    # the user confirms it (api/interviews.py) or dismisses it.
+    interview_time = "interview_time"
 
 
 application_tags = Table(
@@ -135,6 +163,80 @@ class Application(Base):
         back_populates="applications",
         order_by="Tag.name",
     )
+    interviews: Mapped[list["Interview"]] = relationship(
+        back_populates="application",
+        cascade="all, delete-orphan",
+        order_by="Interview.scheduled_at, Interview.id",
+    )
+
+
+class Contact(Base):
+    """A person tied to the job hunt (recruiter, hiring manager, referral...)."""
+
+    __tablename__ = "contacts"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(255), index=True)
+    email: Mapped[str | None] = mapped_column(String(255), nullable=True, index=True)
+    phone: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    company: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    role: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    linkedin: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+
+    links: Mapped[list["ApplicationContact"]] = relationship(
+        back_populates="contact", cascade="all, delete-orphan"
+    )
+
+
+class ApplicationContact(Base):
+    """Many-to-many link between an application and a contact, with a label.
+
+    SQLite doesn't enforce FKs here, so deleting or merging an application
+    removes/moves its rows explicitly (see api/applications.py).
+    """
+
+    __tablename__ = "application_contacts"
+
+    application_id: Mapped[int] = mapped_column(
+        ForeignKey("applications.id", ondelete="CASCADE"), primary_key=True
+    )
+    contact_id: Mapped[int] = mapped_column(
+        ForeignKey("contacts.id", ondelete="CASCADE"), primary_key=True, index=True
+    )
+    # Free-form label: recruiter, hiring manager, referral, ...
+    relationship_label: Mapped[str] = mapped_column(
+        String(64), default="recruiter", server_default="recruiter"
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+
+    contact: Mapped["Contact"] = relationship(back_populates="links")
+    application: Mapped["Application"] = relationship()
+
+
+class Interview(Base):
+    """A scheduled interview. ``scheduled_at`` is an aware instant (UTC in the
+    database); ``timezone`` is the IANA zone it should be shown in."""
+
+    __tablename__ = "interviews"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    application_id: Mapped[int] = mapped_column(
+        ForeignKey("applications.id", ondelete="CASCADE"), index=True
+    )
+    scheduled_at: Mapped[datetime] = mapped_column(UTCDateTime, index=True)
+    timezone: Mapped[str] = mapped_column(String(64), default="UTC", server_default="UTC")
+    duration_minutes: Mapped[int] = mapped_column(Integer, default=60, server_default="60")
+    # phone | video | onsite | technical | behavioral | final | other
+    kind: Mapped[str] = mapped_column(String(32), default="video", server_default="video")
+    location: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    video_link: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=_now, onupdate=_now)
+
+    application: Mapped["Application"] = relationship(back_populates="interviews")
 
 
 class StatusEvent(Base):
@@ -192,6 +294,24 @@ class EmailAccount(Base):
     active: Mapped[bool] = mapped_column(Boolean, default=True)
     last_synced_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     last_seen_uid: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # IMAP UIDVALIDITY of `folder` when last_seen_uid was recorded; a change
+    # means the server renumbered the folder and old UIDs are meaningless.
+    uid_validity: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # 'password' (IMAP LOGIN) | 'oauth_google' | 'oauth_microsoft' (XOAUTH2).
+    auth_type: Mapped[str] = mapped_column(
+        String(32), default="password", server_default="password"
+    )
+    # The user's own OAuth client; every secret below is encrypted.
+    oauth_client_id: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    oauth_client_secret_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
+    oauth_refresh_token_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
+    oauth_access_token_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Naive UTC expiry of the access token.
+    oauth_expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # Keep an IMAP IDLE connection open and sync as soon as mail arrives.
+    instant_sync: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=false()
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
 
 

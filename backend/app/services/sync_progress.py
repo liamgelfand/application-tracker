@@ -18,6 +18,9 @@ _state: dict[str, Any] = {
     "current": 0,
     "total": 0,
     "message": "",
+    # Bumped every time a sync ends (done or error). The UI reloads data when
+    # it changes, so a sync that finishes between two polls isn't missed.
+    "finished": 0,
 }
 _last_update: float = 0.0
 
@@ -45,6 +48,24 @@ def is_stalled() -> bool:
         if not _state["running"]:
             return False
         return (time.monotonic() - _last_update) > STALL_AFTER_S
+
+
+def begin(account_id: int, account_name: str) -> None:
+    """Mark a sync as running before the (slow) IMAP connect, so a UI that
+    just kicked one off sees it immediately."""
+    with _lock:
+        _state.update(
+            {
+                "running": True,
+                "account_id": account_id,
+                "account_name": account_name,
+                "phase": "connecting",
+                "current": 0,
+                "total": 0,
+                "message": f"Checking {account_name}…",
+            }
+        )
+        _touch()
 
 
 def start(account_id: int, account_name: str, total: int) -> None:
@@ -84,6 +105,7 @@ def finish(message: str = "Sync complete") -> None:
                 "message": message,
             }
         )
+        _state["finished"] += 1
         _touch()
 
 
@@ -96,6 +118,7 @@ def fail(message: str) -> None:
                 "message": message,
             }
         )
+        _state["finished"] += 1
         _touch()
 
 
@@ -110,4 +133,5 @@ def release() -> None:
                     "message": "Sync stopped unexpectedly. Try Sync Now again.",
                 }
             )
+            _state["finished"] += 1
             _touch()
