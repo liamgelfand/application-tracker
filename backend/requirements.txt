@@ -11,6 +11,7 @@ python-dotenv==1.2.4
 beautifulsoup4==4.15.0
 email-validator==2.4.0
 python-multipart==0.0.34
+tzdata==2026.6  # IANA zones for interviews; Windows and slim images ship none
 pystray==0.19.5
 Pillow==11.1.0
 pywebview==6.2.1; sys_platform == "win32"

@@ -12,7 +12,11 @@ from ...models import EmailAccount, ProcessedEmail
 from .. import sync_lock, sync_progress
 from ..llm.service import LLMError, get_active_provider
 from ..settings_service import get_auto_apply, get_min_confidence
-from ..suggestion_service import apply_suggestion, build_suggestion_from_analysis
+from ..suggestion_service import (
+    apply_suggestion,
+    build_interview_suggestion,
+    build_suggestion_from_analysis,
+)
 from . import imap_client, oauth
 from .analyzer import analyze_email
 
@@ -253,6 +257,19 @@ def _sync_account(
                     if auto_apply:
                         apply_suggestion(db, suggestion)
                         stats["applied"] += 1
+                # Proposed interview times always wait for the user's confirmation.
+                interview = build_interview_suggestion(
+                    db,
+                    analysis,
+                    sender=msg.sender,
+                    subject=msg.subject,
+                    body=msg.body,
+                    email_date=msg.received_at,
+                    application_id=suggestion.application_id if suggestion else None,
+                )
+                if interview is not None:
+                    db.add(interview)
+                    db.flush()
 
         # If the LLM failed / couldn't classify, don't mark as processed and
         # don't advance last_seen_uid past this message.

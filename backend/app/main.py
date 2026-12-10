@@ -19,6 +19,7 @@ from .api import (
     contacts,
     digest,
     emails,
+    interviews,
     parse,
     settings,
     suggestions,
@@ -91,6 +92,9 @@ app.add_middleware(
 app.include_router(applications.router)
 app.include_router(contacts.application_router)
 app.include_router(contacts.router)
+app.include_router(interviews.application_router)
+app.include_router(interviews.router)
+app.include_router(interviews.suggestion_router)
 app.include_router(analytics.router)
 app.include_router(digest.router)
 app.include_router(parse.router)

@@ -11,6 +11,7 @@ from sqlalchemy import (
     Integer,
     String,
     Text,
+    TypeDecorator,
     UniqueConstraint,
     false,
 )
@@ -21,6 +22,29 @@ from .db import Base
 
 def _now() -> datetime:
     return datetime.now(timezone.utc)
+
+
+class UTCDateTime(TypeDecorator):
+    """Timezone-aware datetimes on SQLite, which drops tzinfo.
+
+    Values are stored as naive UTC and come back as aware UTC. Writing a naive
+    datetime is a bug in the caller, so it raises instead of guessing a zone.
+    """
+
+    impl = DateTime(timezone=True)
+    cache_ok = True
+
+    def process_bind_param(self, value, dialect):
+        if value is None:
+            return None
+        if value.tzinfo is None:
+            raise ValueError("naive datetime; a timezone is required")
+        return value.astimezone(timezone.utc).replace(tzinfo=None)
+
+    def process_result_value(self, value, dialect):
+        if value is None:
+            return None
+        return value.replace(tzinfo=timezone.utc)
 
 
 class ApplicationStatus(str, enum.Enum):
@@ -51,6 +75,9 @@ class SuggestionKind(str, enum.Enum):
     status_change = "status_change"
     new_application = "new_application"
     note = "note"
+    # A proposed interview time found in an email. Never applied automatically:
+    # the user confirms it (api/interviews.py) or dismisses it.
+    interview_time = "interview_time"
 
 
 class Application(Base):
@@ -91,6 +118,11 @@ class Application(Base):
     )
     suggestions: Mapped[list["Suggestion"]] = relationship(
         back_populates="application", cascade="all, delete-orphan"
+    )
+    interviews: Mapped[list["Interview"]] = relationship(
+        back_populates="application",
+        cascade="all, delete-orphan",
+        order_by="Interview.scheduled_at, Interview.id",
     )
 
 
@@ -137,6 +169,30 @@ class ApplicationContact(Base):
 
     contact: Mapped["Contact"] = relationship(back_populates="links")
     application: Mapped["Application"] = relationship()
+
+
+class Interview(Base):
+    """A scheduled interview. ``scheduled_at`` is an aware instant (UTC in the
+    database); ``timezone`` is the IANA zone it should be shown in."""
+
+    __tablename__ = "interviews"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    application_id: Mapped[int] = mapped_column(
+        ForeignKey("applications.id", ondelete="CASCADE"), index=True
+    )
+    scheduled_at: Mapped[datetime] = mapped_column(UTCDateTime, index=True)
+    timezone: Mapped[str] = mapped_column(String(64), default="UTC", server_default="UTC")
+    duration_minutes: Mapped[int] = mapped_column(Integer, default=60, server_default="60")
+    # phone | video | onsite | technical | behavioral | final | other
+    kind: Mapped[str] = mapped_column(String(32), default="video", server_default="video")
+    location: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    video_link: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=_now, onupdate=_now)
+
+    application: Mapped["Application"] = relationship(back_populates="interviews")
 
 
 class StatusEvent(Base):

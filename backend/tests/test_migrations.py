@@ -260,3 +260,21 @@ def test_upgrade_from_0003_adds_contact_tables(temp_engine):
     assert {"contacts", "application_contacts"} <= set(inspector.get_table_names())
     assert _current_revision(temp_engine) == _head()
     assert _schema_drift(temp_engine) == []
+
+
+def test_upgrade_from_0004_adds_interviews_table(temp_engine):
+    from alembic import command
+
+    config = alembic_config()
+    with temp_engine.begin() as conn:
+        config.attributes["connection"] = conn
+        command.upgrade(config, "0004_contacts")
+    assert "interviews" not in inspect(temp_engine).get_table_names()
+
+    run_migrations(temp_engine)
+
+    inspector = inspect(temp_engine)
+    columns = {c["name"] for c in inspector.get_columns("interviews")}
+    assert {"application_id", "scheduled_at", "timezone", "duration_minutes", "kind"} <= columns
+    assert _current_revision(temp_engine) == _head()
+    assert _schema_drift(temp_engine) == []

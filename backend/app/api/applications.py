@@ -641,6 +641,9 @@ def merge_applications(
         event.application_id = target.id
     for suggestion in list(source.suggestions):
         suggestion.application_id = target.id
+    for interview in list(source.interviews):
+        # Via the relationship, so deleting source doesn't cascade to them.
+        interview.application = target
     _move_contact_links(db, source.id, target.id)
 
     # Prefer non-placeholder title/company and fill empty optional fields.

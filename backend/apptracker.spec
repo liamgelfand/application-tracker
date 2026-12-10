@@ -48,6 +48,9 @@ datas += [
 # which turns a network hiccup into a stalled inbox sync.
 datas += collect_data_files("litellm")
 
+# Interview times use zoneinfo, which needs the IANA database on Windows.
+datas += collect_data_files("tzdata")
+
 # tiktoken resolves its encodings through importlib at runtime, so PyInstaller
 # cannot see tiktoken_ext.openai_public or tiktoken.load by static analysis.
 # Missing them makes `import litellm` fail in the packaged app only.
