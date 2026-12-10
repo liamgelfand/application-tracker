@@ -224,6 +224,15 @@ export const api = {
     }),
   deleteEmailAccount: (id: number) =>
     request<{ message: string }>(`/email-accounts/${id}`, { method: "DELETE" }),
+  testSavedEmailAccount: (id: number) =>
+    request<{ ok: boolean; message: string }>(`/email-accounts/${id}/test`, {
+      method: "POST",
+    }),
+  // Consent page URL; the provider then redirects to the backend's callback.
+  startEmailOAuth: (id: number) =>
+    request<{ auth_url: string }>(`/email-accounts/${id}/oauth/start`, {
+      method: "POST",
+    }),
   testEmailConnection: (data: Record<string, unknown>) =>
     request<{ ok: boolean; message: string }>("/email-accounts/test", {
       method: "POST",

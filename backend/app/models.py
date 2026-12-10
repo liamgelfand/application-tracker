@@ -12,6 +12,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    false,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -151,6 +152,21 @@ class EmailAccount(Base):
     # IMAP UIDVALIDITY of `folder` when last_seen_uid was recorded; a change
     # means the server renumbered the folder and old UIDs are meaningless.
     uid_validity: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    # 'password' (IMAP LOGIN) | 'oauth_google' | 'oauth_microsoft' (XOAUTH2).
+    auth_type: Mapped[str] = mapped_column(
+        String(32), default="password", server_default="password"
+    )
+    # The user's own OAuth client; every secret below is encrypted.
+    oauth_client_id: Mapped[str | None] = mapped_column(String(512), nullable=True)
+    oauth_client_secret_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
+    oauth_refresh_token_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
+    oauth_access_token_encrypted: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Naive UTC expiry of the access token.
+    oauth_expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # Keep an IMAP IDLE connection open and sync as soon as mail arrives.
+    instant_sync: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=false()
+    )
     created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
 
 

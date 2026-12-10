@@ -116,6 +116,8 @@ export interface LLMProvider {
   created_at: string;
 }
 
+export type EmailAuthType = "password" | "oauth_google" | "oauth_microsoft";
+
 export interface EmailAccount {
   id: number;
   name: string;
@@ -125,6 +127,13 @@ export interface EmailAccount {
   use_ssl: boolean;
   folder: string;
   active: boolean;
+  auth_type: EmailAuthType;
+  // Instant sync: IMAP IDLE watches the folder and syncs as mail arrives.
+  instant_sync: boolean;
+  // Secrets never leave the backend; these only say whether one is stored.
+  has_password: boolean;
+  has_oauth_client_secret: boolean;
+  has_oauth_token: boolean;
   last_synced_at: string | null;
   created_at: string;
 }

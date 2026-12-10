@@ -182,6 +182,42 @@ def test_legacy_database_is_adopted(tmp_path, temp_engine):
     assert [r[0] for r in rows] == ["LegacyCo"]
 
 
+def test_upgrade_from_0002_adds_oauth_columns_with_defaults(temp_engine):
+    from alembic import command
+
+    config = alembic_config()
+    with temp_engine.begin() as conn:
+        config.attributes["connection"] = conn
+        command.upgrade(config, "0002_email_account_uid_validity")
+    with temp_engine.begin() as conn:
+        conn.exec_driver_sql(
+            "INSERT INTO email_accounts (name, imap_host, imap_port, username, "
+            "password_encrypted, use_ssl, folder, active, created_at) VALUES "
+            "('Old', 'imap.example.com', 993, 'me', 'enc', 1, 'INBOX', 1, "
+            "'2026-01-01 00:00:00')"
+        )
+
+    run_migrations(temp_engine)
+
+    cols = {c["name"] for c in inspect(temp_engine).get_columns("email_accounts")}
+    assert {
+        "auth_type",
+        "oauth_client_id",
+        "oauth_client_secret_encrypted",
+        "oauth_refresh_token_encrypted",
+        "oauth_access_token_encrypted",
+        "oauth_expires_at",
+        "instant_sync",
+    } <= cols
+    with temp_engine.connect() as conn:
+        row = conn.exec_driver_sql(
+            "SELECT auth_type, instant_sync, password_encrypted FROM email_accounts"
+        ).one()
+    assert tuple(row) == ("password", 0, "enc")
+    assert _current_revision(temp_engine) == _head()
+    assert _schema_drift(temp_engine) == []
+
+
 def test_migrations_are_idempotent(temp_engine):
     run_migrations(temp_engine)
     run_migrations(temp_engine)

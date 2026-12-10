@@ -13,7 +13,7 @@ from .. import sync_lock, sync_progress
 from ..llm.service import LLMError, get_active_provider
 from ..settings_service import get_auto_apply, get_min_confidence
 from ..suggestion_service import apply_suggestion, build_suggestion_from_analysis
-from . import imap_client
+from . import imap_client, oauth
 from .analyzer import analyze_email
 
 logger = logging.getLogger("tracker.poller")
@@ -91,12 +91,23 @@ def _sync_account(
         "aborted": False,
     }
 
-    password = decrypt(account.password_encrypted)
-    if not password:
-        logger.warning("Account %s has no stored password; skipping.", account.id)
-        stats["skipped"] = "no_password"
-        sync_progress.fail("Account has no stored password")
-        return stats
+    oauth_token: str | None = None
+    if oauth.is_oauth(account):
+        password = ""
+        try:
+            oauth_token = oauth.get_access_token(db, account)
+        except oauth.OAuthError as exc:
+            logger.warning("Account %s can't authenticate: %s", account.id, exc)
+            stats["skipped"] = "oauth"
+            sync_progress.fail(str(exc))
+            return stats
+    else:
+        password = decrypt(account.password_encrypted)
+        if not password:
+            logger.warning("Account %s has no stored password; skipping.", account.id)
+            stats["skipped"] = "no_password"
+            sync_progress.fail("Account has no stored password")
+            return stats
 
     if get_active_provider(db) is None:
         logger.warning(
@@ -118,6 +129,7 @@ def _sync_account(
             last_seen_uid=account.last_seen_uid,
             limit=fetch_limit,
             uid_validity=account.uid_validity,
+            oauth_token=oauth_token,
         )
     except Exception as exc:  # noqa: BLE001
         sync_progress.fail(str(exc))

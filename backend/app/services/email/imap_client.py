@@ -11,6 +11,8 @@ from email.utils import parsedate_to_datetime
 
 from bs4 import BeautifulSoup
 
+from .oauth import xoauth2_string
+
 logger = logging.getLogger("tracker.imap")
 
 # Fetch at most this many bytes per message. Text parts come first in nearly
@@ -84,15 +86,50 @@ def _extract_body(msg: email.message.Message) -> str:
     return ""
 
 
+def _xoauth2_responder(username: str, access_token: str):
+    """AUTHENTICATE callback: the token once, then an empty reply.
+
+    On failure the server sends a JSON error as a second challenge and waits
+    for an empty response before answering NO.
+    """
+    sent = False
+
+    def respond(_challenge: bytes) -> bytes:
+        nonlocal sent
+        if sent:
+            return b""
+        sent = True
+        return xoauth2_string(username, access_token)
+
+    return respond
+
+
 def _connect(
-    host: str, port: int, username: str, password: str, use_ssl: bool
+    host: str,
+    port: int,
+    username: str,
+    password: str,
+    use_ssl: bool,
+    *,
+    oauth_token: str | None = None,
 ) -> imaplib.IMAP4:
+    """Open and authenticate: XOAUTH2 with an OAuth token, LOGIN otherwise."""
     # Timeout so a bad network/DNS can't hang the whole app on startup sync.
     if use_ssl:
         conn: imaplib.IMAP4 = imaplib.IMAP4_SSL(host, port, timeout=30)
     else:
         conn = imaplib.IMAP4(host, port, timeout=30)
-    conn.login(username, password)
+    try:
+        if oauth_token:
+            conn.authenticate("XOAUTH2", _xoauth2_responder(username, oauth_token))
+        else:
+            conn.login(username, password)
+    except Exception:
+        try:
+            conn.shutdown()
+        except Exception:  # noqa: BLE001
+            pass
+        raise
     return conn
 
 
@@ -103,9 +140,11 @@ def test_connection(
     password: str,
     use_ssl: bool,
     folder: str = "INBOX",
+    *,
+    oauth_token: str | None = None,
 ) -> tuple[bool, str]:
     try:
-        conn = _connect(host, port, username, password, use_ssl)
+        conn = _connect(host, port, username, password, use_ssl, oauth_token=oauth_token)
     except Exception as exc:  # noqa: BLE001
         return False, f"Login failed: {exc}"
     try:
@@ -153,6 +192,8 @@ def fetch_new_emails(
     last_seen_uid: int | None,
     limit: int = 25,
     uid_validity: int | None = None,
+    *,
+    oauth_token: str | None = None,
 ) -> tuple[list[FetchedEmail], int | None, int | None]:
     """Fetch emails with UID greater than last_seen_uid.
 
@@ -160,7 +201,7 @@ def fetch_new_emails(
     longer matches the one passed in, the old UIDs mean nothing, so the
     cursor is ignored and the most recent mail is fetched as on a first sync.
     """
-    conn = _connect(host, port, username, password, use_ssl)
+    conn = _connect(host, port, username, password, use_ssl, oauth_token=oauth_token)
     results: list[FetchedEmail] = []
     try:
         status, _ = conn.select(folder, readonly=True)

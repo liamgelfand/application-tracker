@@ -1,9 +1,9 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from .models import (
     ApplicationStatus,
@@ -225,6 +225,9 @@ class LLMProviderTestIn(BaseModel):
 
 
 # ---------- Email accounts ----------
+EmailAuthType = Literal["password", "oauth_google", "oauth_microsoft"]
+
+
 class EmailAccountBase(BaseModel):
     name: str
     imap_host: str
@@ -233,10 +236,23 @@ class EmailAccountBase(BaseModel):
     use_ssl: bool = True
     folder: str = "INBOX"
     active: bool = True
+    auth_type: EmailAuthType = "password"
+    instant_sync: bool = False
 
 
 class EmailAccountCreate(EmailAccountBase):
-    password: str
+    password: str | None = None
+    # Your own OAuth client (see docs/oauth.md); the secret is stored encrypted.
+    oauth_client_id: str | None = None
+    oauth_client_secret: str | None = None
+
+    @model_validator(mode="after")
+    def _credentials_for_auth_type(self) -> EmailAccountCreate:
+        if self.auth_type == "password" and not self.password:
+            raise ValueError("A password is required for password sign-in")
+        if self.auth_type != "password" and not (self.oauth_client_id or "").strip():
+            raise ValueError("An OAuth client ID is required for OAuth sign-in")
+        return self
 
 
 class EmailAccountUpdate(BaseModel):
@@ -248,14 +264,27 @@ class EmailAccountUpdate(BaseModel):
     use_ssl: bool | None = None
     folder: str | None = None
     active: bool | None = None
+    auth_type: EmailAuthType | None = None
+    instant_sync: bool | None = None
+    oauth_client_id: str | None = None
+    oauth_client_secret: str | None = None  # send to replace; omit to keep
 
 
 class EmailAccountOut(EmailAccountBase):
+    """Never carries secrets or tokens, only whether they are stored."""
+
     model_config = ConfigDict(from_attributes=True)
 
     id: int
+    has_password: bool = False
+    has_oauth_client_secret: bool = False
+    has_oauth_token: bool = False
     last_synced_at: datetime | None = None
     created_at: datetime
+
+
+class OAuthStartOut(BaseModel):
+    auth_url: str
 
 
 class ConnectionTestRequest(BaseModel):

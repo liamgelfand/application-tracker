@@ -30,6 +30,7 @@ from .ports import APP_ID, server_port
 from .scheduler import shutdown as shutdown_scheduler
 from .scheduler import start as start_scheduler
 from .services import sync_progress
+from .services.email import idle
 from .services.llm.service import get_active_provider
 from .services.settings_service import get_poll_interval
 from .version import __version__
@@ -56,9 +57,11 @@ async def lifespan(app: FastAPI):
     finally:
         db.close()
     start_scheduler(interval)
+    idle.start()
     try:
         yield
     finally:
+        idle.shutdown()
         shutdown_scheduler()
 
 

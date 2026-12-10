@@ -22,6 +22,7 @@ from ..core.security import reset_cipher
 from ..db import engine, init_db
 from ..schemas import MessageOut
 from ..services import sync_lock
+from ..services.email import idle
 
 router = APIRouter(prefix="/api/backup", tags=["backup"])
 
@@ -103,7 +104,9 @@ async def restore_backup(file: UploadFile = File(...)) -> MessageOut:
             detail="An inbox sync is running. Try again once it finishes.",
         )
     try:
-        _restore_archive(archive, names)
+        # Instant-sync watchers hold connections opened from the old data.
+        with idle.suspended():
+            _restore_archive(archive, names)
     finally:
         sync_lock.release()
 

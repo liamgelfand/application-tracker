@@ -1,10 +1,12 @@
 from __future__ import annotations
 
+import html
 import logging
 import threading
 from collections.abc import Callable
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import HTMLResponse
 from sqlalchemy import Integer, cast, select
 from sqlalchemy.orm import Session
 
@@ -18,11 +20,12 @@ from ..schemas import (
     EmailAccountOut,
     EmailAccountUpdate,
     MessageOut,
+    OAuthStartOut,
     SyncProgressOut,
     SyncStartedOut,
 )
 from ..services import sync_lock, sync_progress
-from ..services.email import imap_client
+from ..services.email import idle, imap_client, oauth
 from ..services.email.poller import sync_account, sync_active_accounts
 
 logger = logging.getLogger("tracker.email_api")
@@ -35,28 +38,57 @@ def get_sync_progress() -> SyncProgressOut:
     return SyncProgressOut(**sync_progress.get())
 
 
+def _account_out(account: EmailAccount) -> EmailAccountOut:
+    """Secrets and tokens stay server-side; the UI only learns what is stored."""
+    return EmailAccountOut(
+        id=account.id,
+        name=account.name,
+        imap_host=account.imap_host,
+        imap_port=account.imap_port,
+        username=account.username,
+        use_ssl=account.use_ssl,
+        folder=account.folder,
+        active=account.active,
+        auth_type=account.auth_type,
+        instant_sync=account.instant_sync,
+        has_password=bool(account.password_encrypted),
+        has_oauth_client_secret=bool(account.oauth_client_secret_encrypted),
+        has_oauth_token=bool(account.oauth_refresh_token_encrypted),
+        last_synced_at=account.last_synced_at,
+        created_at=account.created_at,
+    )
+
+
 @router.get("", response_model=list[EmailAccountOut])
-def list_accounts(db: Session = Depends(get_db)) -> list[EmailAccount]:
-    return list(db.execute(select(EmailAccount)).scalars().all())
+def list_accounts(db: Session = Depends(get_db)) -> list[EmailAccountOut]:
+    return [_account_out(a) for a in db.execute(select(EmailAccount)).scalars().all()]
 
 
 @router.post("", response_model=EmailAccountOut, status_code=201)
 def create_account(
     payload: EmailAccountCreate, db: Session = Depends(get_db)
-) -> EmailAccount:
+) -> EmailAccountOut:
     data = payload.model_dump()
     password = data.pop("password")
-    account = EmailAccount(**data, password_encrypted=encrypt(password))
+    client_secret = data.pop("oauth_client_secret")
+    if data["oauth_client_id"]:
+        data["oauth_client_id"] = data["oauth_client_id"].strip()
+    account = EmailAccount(
+        **data,
+        password_encrypted=encrypt(password),
+        oauth_client_secret_encrypted=encrypt(client_secret),
+    )
     db.add(account)
     db.commit()
     db.refresh(account)
-    return account
+    idle.refresh()
+    return _account_out(account)
 
 
 @router.patch("/{account_id}", response_model=EmailAccountOut)
 def update_account(
     account_id: int, payload: EmailAccountUpdate, db: Session = Depends(get_db)
-) -> EmailAccount:
+) -> EmailAccountOut:
     account = db.get(EmailAccount, account_id)
     if account is None:
         raise HTTPException(status_code=404, detail="Account not found")
@@ -65,11 +97,24 @@ def update_account(
         password = data.pop("password")
         if password:
             account.password_encrypted = encrypt(password)
+    if "oauth_client_secret" in data:
+        client_secret = data.pop("oauth_client_secret")
+        if client_secret:
+            account.oauth_client_secret_encrypted = encrypt(client_secret)
+    if data.get("oauth_client_id"):
+        data["oauth_client_id"] = data["oauth_client_id"].strip()
+    # Tokens belong to one provider and client; switching needs a new sign-in.
+    if any(
+        key in data and data[key] != getattr(account, key)
+        for key in ("auth_type", "oauth_client_id")
+    ):
+        oauth.clear_tokens(account)
     for key, value in data.items():
         setattr(account, key, value)
     db.commit()
     db.refresh(account)
-    return account
+    idle.refresh(restart=account.id)
+    return _account_out(account)
 
 
 @router.delete("/{account_id}", response_model=MessageOut)
@@ -79,7 +124,63 @@ def delete_account(account_id: int, db: Session = Depends(get_db)) -> MessageOut
         raise HTTPException(status_code=404, detail="Account not found")
     db.delete(account)
     db.commit()
+    idle.refresh()
     return MessageOut(message="Account deleted")
+
+
+@router.post("/{account_id}/oauth/start", response_model=OAuthStartOut)
+def start_oauth(account_id: int, db: Session = Depends(get_db)) -> OAuthStartOut:
+    """Consent-page URL for the UI to open; the provider then redirects the
+    browser to /oauth/callback below."""
+    account = db.get(EmailAccount, account_id)
+    if account is None:
+        raise HTTPException(status_code=404, detail="Account not found")
+    try:
+        return OAuthStartOut(auth_url=oauth.build_authorization_url(account))
+    except oauth.OAuthError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+
+
+def _callback_page(title: str, message: str, status_code: int = 200) -> HTMLResponse:
+    body = (
+        "<!doctype html><html><head><meta charset='utf-8'>"
+        f"<title>{html.escape(title)}</title></head>"
+        "<body style='font-family:system-ui,sans-serif;max-width:32rem;margin:4rem auto'>"
+        f"<h2>{html.escape(title)}</h2><p>{html.escape(message)}</p></body></html>"
+    )
+    return HTMLResponse(body, status_code=status_code, headers={"Cache-Control": "no-store"})
+
+
+@router.get("/oauth/callback", include_in_schema=False)
+def oauth_callback(
+    state: str | None = None,
+    code: str | None = None,
+    error: str | None = None,
+    error_description: str | None = None,
+    db: Session = Depends(get_db),
+) -> HTMLResponse:
+    """Where the consent page sends the browser back. It's a top-level GET
+    from the provider's site, so there is no same-origin request to check:
+    CSRF protection is the single-use `state` minted by /oauth/start, and
+    nothing is exchanged or stored without it."""
+    try:
+        pending = oauth.consume_state(state)
+    except oauth.OAuthError as exc:
+        return _callback_page("Sign-in failed", str(exc), 400)
+    if error:
+        return _callback_page("Sign-in cancelled", error_description or error, 400)
+    if not code:
+        return _callback_page("Sign-in failed", "No authorization code was returned.", 400)
+    try:
+        account = oauth.complete_authorization(db, pending, code)
+    except oauth.OAuthError as exc:
+        logger.warning("OAuth sign-in for account %s failed: %s", pending.account_id, exc)
+        return _callback_page("Sign-in failed", str(exc), 400)
+    idle.refresh(restart=account.id)
+    return _callback_page(
+        "Signed in",
+        f"AppTracker can now read {account.username}. You can close this tab.",
+    )
 
 
 @router.post("/test", response_model=ConnectionTestResult)
@@ -91,6 +192,28 @@ def test_connection(payload: ConnectionTestRequest) -> ConnectionTestResult:
         password=payload.password,
         use_ssl=payload.use_ssl,
         folder=payload.folder,
+    )
+    return ConnectionTestResult(ok=ok, message=message)
+
+
+@router.post("/{account_id}/test", response_model=ConnectionTestResult)
+def test_saved_account(account_id: int, db: Session = Depends(get_db)) -> ConnectionTestResult:
+    """Test a saved account with its stored password or OAuth sign-in."""
+    account = db.get(EmailAccount, account_id)
+    if account is None:
+        raise HTTPException(status_code=404, detail="Account not found")
+    try:
+        password, token = oauth.imap_credentials(db, account)
+    except oauth.OAuthError as exc:
+        return ConnectionTestResult(ok=False, message=str(exc))
+    ok, message = imap_client.test_connection(
+        host=account.imap_host,
+        port=account.imap_port,
+        username=account.username,
+        password=password,
+        use_ssl=account.use_ssl,
+        folder=account.folder,
+        oauth_token=token,
     )
     return ConnectionTestResult(ok=ok, message=message)
 
@@ -222,7 +345,10 @@ def _syncable_account(db: Session, account_id: int) -> EmailAccount:
     account = db.get(EmailAccount, account_id)
     if account is None:
         raise HTTPException(status_code=404, detail="Account not found")
-    if not decrypt(account.password_encrypted):
+    if oauth.is_oauth(account):
+        if not account.oauth_refresh_token_encrypted:
+            raise HTTPException(status_code=409, detail="Account is not signed in")
+    elif not decrypt(account.password_encrypted):
         raise HTTPException(status_code=409, detail="Account has no stored password")
     return account
 
