@@ -4,6 +4,7 @@ import email
 import imaplib
 import logging
 import re
+import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from email.header import decode_header, make_header
@@ -104,7 +105,12 @@ def _xoauth2_responder(username: str, access_token: str):
     return respond
 
 
-def _connect(
+_CONNECT_TIMEOUT = 60
+_CONNECT_ATTEMPTS = 3
+_CONNECT_BACKOFF = 5.0
+
+
+def _connect_once(
     host: str,
     port: int,
     username: str,
@@ -113,12 +119,11 @@ def _connect(
     *,
     oauth_token: str | None = None,
 ) -> imaplib.IMAP4:
-    """Open and authenticate: XOAUTH2 with an OAuth token, LOGIN otherwise."""
     # Timeout so a bad network/DNS can't hang the whole app on startup sync.
     if use_ssl:
-        conn: imaplib.IMAP4 = imaplib.IMAP4_SSL(host, port, timeout=30)
+        conn: imaplib.IMAP4 = imaplib.IMAP4_SSL(host, port, timeout=_CONNECT_TIMEOUT)
     else:
-        conn = imaplib.IMAP4(host, port, timeout=30)
+        conn = imaplib.IMAP4(host, port, timeout=_CONNECT_TIMEOUT)
     try:
         if oauth_token:
             conn.authenticate("XOAUTH2", _xoauth2_responder(username, oauth_token))
@@ -131,6 +136,36 @@ def _connect(
             pass
         raise
     return conn
+
+
+def _connect(
+    host: str,
+    port: int,
+    username: str,
+    password: str,
+    use_ssl: bool,
+    *,
+    oauth_token: str | None = None,
+) -> imaplib.IMAP4:
+    """Open and authenticate: XOAUTH2 with an OAuth token, LOGIN otherwise.
+
+    Retries transient network failures (timeouts, resets); a rejected login
+    (``imaplib.IMAP4.error``) is not retried.
+    """
+    for attempt in range(1, _CONNECT_ATTEMPTS + 1):
+        try:
+            return _connect_once(
+                host, port, username, password, use_ssl, oauth_token=oauth_token
+            )
+        except OSError as exc:  # TimeoutError, ssl.SSLError, ConnectionError, DNS
+            if attempt == _CONNECT_ATTEMPTS:
+                raise
+            logger.warning(
+                "IMAP connect to %s failed (%s); retry %d/%d",
+                host, exc, attempt, _CONNECT_ATTEMPTS - 1,
+            )
+            time.sleep(_CONNECT_BACKOFF * attempt)
+    raise RuntimeError("unreachable")  # pragma: no cover
 
 
 def test_connection(
