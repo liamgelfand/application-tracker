@@ -170,6 +170,8 @@ git tag v1.0.0 && git push origin v1.0.0
 
 ### Building the `.exe` yourself
 
+For the installer (and optional code signing) see [docs/windows-installer.md](docs/windows-installer.md).
+
 ```bash
 make setup
 make build                      # frontend/dist must exist first

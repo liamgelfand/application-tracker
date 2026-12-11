@@ -156,6 +156,7 @@ def test_check_finds_newer_release(monkeypatch):
         (_release(f"v{__version__}"), "latest version"),
         (_release("v0.0.1"), "latest version"),
         (_release("v99.0.0", with_asset=False), "does not include"),
+        (_release("v99.0.0", with_sha=False), "checksum"),
         (_release(""), "no version tag"),
     ],
 )
@@ -224,6 +225,19 @@ def test_download_with_wrong_hash_is_discarded(tmp_path, monkeypatch):
         updater.download_update(_info())
 
     assert list(tmp_path.iterdir()) == []
+
+
+def test_download_without_checksum_is_refused(tmp_path, monkeypatch):
+    monkeypatch.setattr(updater, "staging_dir", lambda: tmp_path)
+    monkeypatch.setattr(updater, "_download", _fake_download(b"unverified"))
+    info = _info()
+
+    for sha_url, fetched in ((None, None), (info.sha_url, None)):
+        info.sha_url = sha_url
+        monkeypatch.setattr(updater, "_expected_hash", lambda _u: fetched)
+        with pytest.raises(RuntimeError, match="checksum"):
+            updater.download_update(info)
+        assert list(tmp_path.iterdir()) == []
 
 
 def test_download_refuses_when_no_update(tmp_path, monkeypatch):

@@ -5,7 +5,7 @@ flow is:
 
   1. ask the GitHub releases API for the latest tag
   2. download the AppTracker.exe asset plus its .sha256 to a staging folder
-  3. verify the hash before anything touches the installed binary
+  3. verify the hash (required) before anything touches the installed binary
   4. hand the swap to a detached helper script, because Windows keeps the
      running .exe locked and it cannot overwrite itself
 
@@ -203,6 +203,8 @@ def check_for_update() -> UpdateInfo:
         info.reason = f"You are on the latest version ({__version__})."
     elif info.asset_url is None:
         info.reason = f"Release {tag} does not include {ASSET_NAME}."
+    elif info.sha_url is None:
+        info.reason = f"Release {tag} does not publish a checksum for {ASSET_NAME}."
     else:
         info.update_available = True
 
@@ -269,17 +271,19 @@ def download_update(info: UpdateInfo) -> Path:
     _download(info.asset_url, partial, expected_size=info.asset_size)
 
     _set("verifying", "Verifying download…")
-    if info.sha_url:
-        expected = _expected_hash(info.sha_url)
-        if expected:
-            actual = _sha256(partial)
-            if actual != expected:
-                partial.unlink(missing_ok=True)
-                raise RuntimeError(
-                    "Downloaded file failed its checksum — the update was discarded."
-                )
-        else:
-            logger.warning("Release published no usable checksum; skipping verification.")
+    # A missing or unreadable checksum is a failure, not a pass: an attacker who
+    # can alter the asset could just as easily drop the .sha256 next to it.
+    expected = _expected_hash(info.sha_url) if info.sha_url else None
+    if expected is None:
+        partial.unlink(missing_ok=True)
+        raise RuntimeError(
+            "This release has no usable checksum, so the download was discarded."
+        )
+    if _sha256(partial) != expected:
+        partial.unlink(missing_ok=True)
+        raise RuntimeError(
+            "Downloaded file failed its checksum — the update was discarded."
+        )
 
     partial.replace(target)
     for old in staging_dir().glob("AppTracker-*.exe"):

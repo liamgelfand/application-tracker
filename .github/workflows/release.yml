@@ -41,19 +41,11 @@ jobs:
           pip install -r requirements.txt
           pip install pyinstaller==6.11.1
 
-      - name: Generate application icon
-        working-directory: backend
-        run: python scripts/make_icon.py
-
-      - name: Build AppTracker.exe
-        run: pyinstaller --noconfirm backend/apptracker.spec
-
-      - name: Checksum
+      - name: Build AppTracker.exe and installer (unsigned)
         shell: pwsh
         run: |
-          $hash = (Get-FileHash dist/AppTracker.exe -Algorithm SHA256).Hash.ToLower()
-          "$hash  AppTracker.exe" | Out-File -FilePath dist/AppTracker.exe.sha256 -Encoding ascii
-          Write-Host "SHA256: $hash"
+          choco install innosetup -y --no-progress
+          ./scripts/build-windows.ps1
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
@@ -62,6 +54,8 @@ jobs:
           path: |
             dist/AppTracker.exe
             dist/AppTracker.exe.sha256
+            dist/AppTracker-Setup.exe
+            dist/AppTracker-Setup.exe.sha256
 
       - name: Publish release
         if: startsWith(github.ref, 'refs/tags/')
@@ -71,10 +65,12 @@ jobs:
           files: |
             dist/AppTracker.exe
             dist/AppTracker.exe.sha256
+            dist/AppTracker-Setup.exe
+            dist/AppTracker-Setup.exe.sha256
           body: |
             ## Install (Windows)
 
-            1. Download `AppTracker.exe` below.
+            1. Download `AppTracker-Setup.exe` below (or the portable `AppTracker.exe`).
             2. Run it. Windows SmartScreen will warn because the build is not
                code-signed — choose **More info -> Run anyway**.
             3. The app opens once, then lives in the system tray. Right-click the
