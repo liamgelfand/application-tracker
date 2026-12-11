@@ -300,8 +300,17 @@ _STATUS_ALIASES = {
 }
 
 
-def _coerce_status(value: str | None) -> ApplicationStatus | None:
-    if not value:
+def _first_str(value: object) -> str | None:
+    if isinstance(value, (list, tuple)):
+        value = next((v for v in value if isinstance(v, str) and v.strip()), None)
+    return value if isinstance(value, str) and value.strip() else None
+
+
+def _coerce_status(value: object) -> ApplicationStatus | None:
+    # Models occasionally return a list (e.g. ["interview"]); take the first entry.
+    if isinstance(value, (list, tuple)):
+        value = next((v for v in value if isinstance(v, str) and v.strip()), None)
+    if not value or not isinstance(value, str):
         return None
     raw = value.strip().lower().replace("-", "_")
     raw = _STATUS_ALIASES.get(raw, raw)
@@ -422,8 +431,8 @@ def build_suggestion_from_analysis(
         analysis.get("summary"),
         snippet,
     )
-    company = analysis.get("company") or _company_from_sender(sender)
-    title = analysis.get("title")
+    company = _first_str(analysis.get("company")) or _company_from_sender(sender)
+    title = _first_str(analysis.get("title"))
     if _is_placeholder_title(title):
         title = None
 
@@ -523,8 +532,8 @@ def build_interview_suggestion(
 
     link = extract_video_link(body)
     kind = guess_kind(text, link)
-    company = analysis.get("company") or _company_from_sender(sender)
-    title = analysis.get("title")
+    company = _first_str(analysis.get("company")) or _company_from_sender(sender)
+    title = _first_str(analysis.get("title"))
     if _is_placeholder_title(title):
         title = None
     job_id = analysis.get("job_id") or extract_job_id(subject, body)
