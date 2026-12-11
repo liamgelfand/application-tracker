@@ -8,20 +8,22 @@ from __future__ import annotations
 
 import io
 import shutil
-import sqlite3
 import tempfile
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
 
-from fastapi import APIRouter, File, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
 from fastapi.responses import Response
+from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
 
 from ..config import settings
 from ..core.security import reset_cipher
-from ..db import engine, init_db
+from ..db import engine, get_db, init_db
 from ..schemas import MessageOut
-from ..services import sync_lock
+from ..scheduler import schedule_auto_backup
+from ..services import auto_backup, sync_lock
 from ..services.email import idle
 
 router = APIRouter(prefix="/api/backup", tags=["backup"])
@@ -32,24 +34,11 @@ _MAX_UPLOAD_BYTES = 200 * 1024 * 1024
 _LIVE_FILES = (DB_NAME, f"{DB_NAME}-wal", f"{DB_NAME}-shm", KEY_NAME)
 
 
-def _snapshot_database(destination: Path) -> None:
-    """Consistent copy even with WAL journaling and an active sync in flight."""
-    source = sqlite3.connect(str(settings.data_path / DB_NAME))
-    try:
-        target = sqlite3.connect(str(destination))
-        try:
-            source.backup(target)
-        finally:
-            target.close()
-    finally:
-        source.close()
-
-
 @router.get("")
 def download_backup() -> Response:
     with tempfile.TemporaryDirectory() as tmp:
         db_copy = Path(tmp) / DB_NAME
-        _snapshot_database(db_copy)
+        auto_backup.snapshot_database(db_copy)
 
         buffer = io.BytesIO()
         with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
@@ -91,6 +80,10 @@ async def restore_backup(file: UploadFile = File(...)) -> MessageOut:
             status_code=400, detail="Not a valid AppTracker backup (.zip expected)"
         ) from None
 
+    return _restore_zip(archive)
+
+
+def _restore_zip(archive: zipfile.ZipFile) -> MessageOut:
     names = set(archive.namelist())
     if DB_NAME not in names:
         raise HTTPException(
@@ -121,26 +114,11 @@ def _restore_archive(archive: zipfile.ZipFile, names: set[str]) -> None:
         staged_db = Path(tmp) / DB_NAME
         staged_db.write_bytes(archive.read(DB_NAME))
 
-        # Reject a corrupt or unrelated database before touching live data.
+        # Reject a corrupt, unrelated or too-new database before touching live data.
         try:
-            probe = sqlite3.connect(str(staged_db))
-            try:
-                tables = {
-                    row[0]
-                    for row in probe.execute(
-                        "SELECT name FROM sqlite_master WHERE type='table'"
-                    )
-                }
-            finally:
-                probe.close()
-        except sqlite3.DatabaseError:
-            raise HTTPException(
-                status_code=400, detail="Backup database is unreadable"
-            ) from None
-        if "applications" not in tables:
-            raise HTTPException(
-                status_code=400, detail="Backup does not look like AppTracker data"
-            )
+            auto_backup.check_restorable_db(staged_db)
+        except auto_backup.BackupError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from None
 
         staged_key = None
         if KEY_NAME in names:
@@ -179,3 +157,83 @@ def _restore_archive(archive: zipfile.ZipFile, names: set[str]) -> None:
     # Secrets in the restored database are encrypted with the restored key.
     reset_cipher()
     init_db()
+
+
+# ---------- Scheduled backups ----------
+class AutoBackupItem(BaseModel):
+    name: str
+    size_bytes: int
+    created_at: str
+
+
+class AutoBackupStatus(BaseModel):
+    enabled: bool
+    folder: str
+    interval_hours: int
+    keep: int
+    last_backup_at: str | None = None
+    last_error: str | None = None
+    backups: list[AutoBackupItem] = Field(default_factory=list)
+
+
+class AutoBackupUpdate(BaseModel):
+    enabled: bool | None = None
+    folder: str | None = Field(default=None, max_length=1024)
+    interval_hours: int | None = None
+    keep: int | None = None
+
+
+class AutoBackupRestoreIn(BaseModel):
+    name: str = Field(max_length=255)
+
+
+def _bad_request(exc: auto_backup.BackupError) -> HTTPException:
+    return HTTPException(status_code=400, detail=str(exc))
+
+
+@router.get("/auto", response_model=AutoBackupStatus)
+def auto_backup_status(db: Session = Depends(get_db)) -> dict:
+    return auto_backup.status(db)
+
+
+@router.put("/auto", response_model=AutoBackupStatus)
+def update_auto_backup(
+    payload: AutoBackupUpdate, db: Session = Depends(get_db)
+) -> dict:
+    try:
+        config = auto_backup.save_config(db, **payload.model_dump())
+    except auto_backup.BackupError as exc:
+        raise _bad_request(exc) from None
+    schedule_auto_backup(config.enabled, config.interval_hours)
+    return auto_backup.status(db)
+
+
+@router.post("/auto/run", response_model=AutoBackupStatus)
+def run_auto_backup(db: Session = Depends(get_db)) -> dict:
+    try:
+        auto_backup.run_backup(db)
+    except auto_backup.BackupError as exc:
+        raise _bad_request(exc) from None
+    return auto_backup.status(db)
+
+
+@router.post("/auto/restore", response_model=MessageOut)
+def restore_auto_backup(
+    payload: AutoBackupRestoreIn, db: Session = Depends(get_db)
+) -> MessageOut:
+    """Restore a listed backup. The current data is moved to pre-restore-*."""
+    folder = auto_backup.get_config(db).folder
+    # Release this request's connection: the swap can't move a database file
+    # that is still open (Windows refuses).
+    db.close()
+    try:
+        path = auto_backup.resolve_backup(folder, payload.name)
+        archive = zipfile.ZipFile(path)
+    except auto_backup.BackupError as exc:
+        raise _bad_request(exc) from None
+    except (zipfile.BadZipFile, OSError):
+        raise HTTPException(
+            status_code=400, detail="That backup file is damaged or unreadable."
+        ) from None
+    with archive:
+        return _restore_zip(archive)

@@ -32,10 +32,12 @@ from .config import settings as app_settings
 from .db import SessionLocal, get_db, init_db
 from .models import EmailAccount
 from .ports import APP_ID, server_port
+from .scheduler import schedule_auto_backup
 from .scheduler import shutdown as shutdown_scheduler
 from .scheduler import start as start_scheduler
 from .services import sync_progress
 from .services.email import idle
+from .services.auto_backup import get_config as get_backup_config
 from .services.llm.service import get_active_provider
 from .services.settings_service import get_poll_interval
 from .version import __version__
@@ -59,9 +61,11 @@ async def lifespan(app: FastAPI):
     db = SessionLocal()
     try:
         interval = get_poll_interval(db, app_settings.email_poll_interval_seconds)
+        backup_config = get_backup_config(db)
     finally:
         db.close()
     start_scheduler(interval)
+    schedule_auto_backup(backup_config.enabled, backup_config.interval_hours)
     idle.start()
     try:
         yield
