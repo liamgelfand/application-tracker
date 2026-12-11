@@ -565,3 +565,23 @@ export interface OfferWithApplication extends Offer {
   company: string;
   title: string;
 }
+
+export interface AutoBackupItem {
+  name: string;
+  size_bytes: number;
+  created_at: string;
+}
+
+export interface AutoBackupStatus {
+  enabled: boolean;
+  folder: string;
+  interval_hours: number;
+  keep: number;
+  last_backup_at: string | null;
+  last_error: string | null;
+  backups: AutoBackupItem[];
+}
+
+export type AutoBackupUpdate = Partial<
+  Pick<AutoBackupStatus, "enabled" | "folder" | "interval_hours" | "keep">
+>;

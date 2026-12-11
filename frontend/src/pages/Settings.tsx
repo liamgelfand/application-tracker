@@ -11,6 +11,7 @@ import type {
 } from "../api/types";
 import { DEFAULT_HIDDEN_BOARD_STATUSES, STATUSES, STATUS_COLORS, STATUS_LABELS } from "../lib/statuses";
 import Modal from "../components/Modal";
+import AutoBackupCard from "../components/AutoBackupCard";
 import ResumeCard from "../components/ResumeCard";
 
 const PROVIDER_PRESETS: Record<
@@ -1257,6 +1258,7 @@ export default function Settings() {
 
       <UpdatesCard />
       <BackupCard />
+      <AutoBackupCard />
 
       {showProviderModal && (
         <ProviderModal onClose={() => setShowProviderModal(false)} />

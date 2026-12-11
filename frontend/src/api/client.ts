@@ -3,6 +3,8 @@ import type {
   AnalyticsRange,
   AppSettings,
   AppSettingsUpdate,
+  AutoBackupStatus,
+  AutoBackupUpdate,
   Application,
   ApplicationContact,
   ApplicationDetail,
@@ -431,6 +433,20 @@ export const api = {
     }
     return res.json() as Promise<{ message: string }>;
   },
+
+  autoBackupStatus: () => request<AutoBackupStatus>("/backup/auto"),
+  updateAutoBackup: (data: AutoBackupUpdate) =>
+    request<AutoBackupStatus>("/backup/auto", {
+      method: "PUT",
+      body: JSON.stringify(data),
+    }),
+  runAutoBackup: () =>
+    request<AutoBackupStatus>("/backup/auto/run", { method: "POST" }),
+  restoreAutoBackup: (name: string) =>
+    request<{ message: string }>("/backup/auto/restore", {
+      method: "POST",
+      body: JSON.stringify({ name }),
+    }),
 
   // Updates
   getUpdateStatus: () => request<UpdateStatus>("/updates"),
