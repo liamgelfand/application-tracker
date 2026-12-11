@@ -219,6 +219,7 @@ export interface AppSettings {
   follow_up_days_by_status: Partial<Record<ApplicationStatus, number>>;
   auto_ghost_enabled: boolean;
   auto_ghost_days: number;
+  resume_text: string;
 }
 
 export type AppSettingsUpdate = Partial<
@@ -511,4 +512,56 @@ export interface ProposedInterview {
   duration_minutes: number | null;
   kind: string | null;
   video_link: string | null;
+}
+
+// ---- Resume tailoring ----
+export interface BulletSuggestion {
+  original: string;
+  suggested: string;
+}
+
+export interface ResumeTailoring {
+  /** "keywords" = deterministic gap report only (no AI, or the AI failed). */
+  source: "llm" | "keywords";
+  matched_keywords: string[];
+  missing_keywords: string[];
+  bullet_suggestions: BulletSuggestion[];
+  cover_letter: string | null;
+  note: string | null;
+}
+
+// ---- Offers ----
+export type OfferStatus = "pending" | "negotiating" | "accepted" | "declined" | "expired";
+export type WorkMode = "onsite" | "hybrid" | "remote";
+
+export interface OfferInput {
+  base_salary: number;
+  bonus: number;
+  /** Total grant value, vesting over `equity_vest_years`. */
+  equity: number;
+  equity_vest_years: number;
+  sign_on: number;
+  pto_days: number | null;
+  benefits_notes: string | null;
+  location: string | null;
+  work_mode: WorkMode | null;
+  /** "YYYY-MM-DD" */
+  start_date: string | null;
+  /** "YYYY-MM-DD" */
+  deadline: string | null;
+  status: OfferStatus;
+}
+
+export interface Offer extends OfferInput {
+  id: number;
+  application_id: number;
+  /** base + bonus + one year of equity + sign-on, computed by the backend. */
+  first_year_total: number;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface OfferWithApplication extends Offer {
+  company: string;
+  title: string;
 }

@@ -10,6 +10,7 @@ import EditApplication from "./pages/EditApplication";
 import Analytics from "./pages/Analytics";
 import ReviewQueue from "./pages/ReviewQueue";
 import FollowUps from "./pages/FollowUps";
+import Offers from "./pages/Offers";
 import Contacts from "./pages/Contacts";
 import ContactDetail from "./pages/ContactDetail";
 import Settings from "./pages/Settings";
@@ -151,6 +152,9 @@ function Sidebar() {
       <NavLink to="/contacts" className="nav-link">
         Contacts
       </NavLink>
+      <NavLink to="/offers" className="nav-link">
+        Offers
+      </NavLink>
       <NavLink to="/settings" className="nav-link">
         Settings
       </NavLink>
@@ -180,6 +184,7 @@ export default function App() {
           <Route path="/follow-ups" element={<FollowUps />} />
           <Route path="/contacts" element={<Contacts />} />
           <Route path="/contacts/:id" element={<ContactDetail />} />
+          <Route path="/offers" element={<Offers />} />
           <Route path="/settings" element={<Settings />} />
         </Routes>
       </main>

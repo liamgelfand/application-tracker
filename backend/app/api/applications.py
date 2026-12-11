@@ -47,6 +47,7 @@ from ..schemas import (
     ResearchFieldDiff,
     ResearchProposalOut,
     ResearchRequest,
+    ResumeTailoringOut,
     StatusEventOut,
     TagOut,
 )
@@ -54,6 +55,8 @@ from ..services import research
 from ..services.follow_up_draft import build_draft
 from ..services.llm.service import LLMError, LLMNotConfigured
 from ..services.follow_ups import due_follow_ups
+from ..services.resume_tailor import build_tailoring
+from ..services.settings_service import get_resume_text
 from ..services.suggestion_service import is_placeholder_title, normalize_label
 
 router = APIRouter(prefix="/api/applications", tags=["applications"])
@@ -381,6 +384,22 @@ def follow_up_draft(
     return build_draft(db, app, contact)
 
 
+@router.post("/{app_id}/resume-tailoring", response_model=ResumeTailoringOut)
+def resume_tailoring(app_id: int, db: Session = Depends(get_db)) -> ResumeTailoringOut:
+    """Keyword gaps, bullet rewrites and a cover-letter draft. For copying only."""
+    app = db.get(Application, app_id)
+    if app is None:
+        raise HTTPException(status_code=404, detail="Application not found")
+    resume = get_resume_text(db)
+    if not resume:
+        raise HTTPException(status_code=400, detail="Add your resume in Settings first")
+    if not (app.description or app.skills):
+        raise HTTPException(
+            status_code=400, detail="This application has no description or skills to compare"
+        )
+    return build_tailoring(db, app, resume)
+
+
 @router.post("/{app_id}/research", response_model=ResearchProposalOut)
 def research_application(
     app_id: int, payload: ResearchRequest | None = None, db: Session = Depends(get_db)
@@ -664,6 +683,8 @@ def merge_applications(
     for interview in list(source.interviews):
         # Via the relationship, so deleting source doesn't cascade to them.
         interview.application = target
+    for offer in list(source.offers):
+        offer.application = target
     _move_contact_links(db, source.id, target.id)
 
     # Prefer non-placeholder title/company and fill empty optional fields.

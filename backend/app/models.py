@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 import enum
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 
 from sqlalchemy import (
     Boolean,
     Column,
+    Date,
     DateTime,
     Enum,
     ForeignKey,
@@ -168,6 +169,11 @@ class Application(Base):
         cascade="all, delete-orphan",
         order_by="Interview.scheduled_at, Interview.id",
     )
+    offers: Mapped[list["Offer"]] = relationship(
+        back_populates="application",
+        cascade="all, delete-orphan",
+        order_by="Offer.id",
+    )
 
 
 class Contact(Base):
@@ -237,6 +243,36 @@ class Interview(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime, default=_now, onupdate=_now)
 
     application: Mapped["Application"] = relationship(back_populates="interviews")
+
+
+class Offer(Base):
+    """A job offer. Money is whole currency units per year (equity is the total
+    grant, spread over ``equity_vest_years``)."""
+
+    __tablename__ = "offers"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    application_id: Mapped[int] = mapped_column(
+        ForeignKey("applications.id", ondelete="CASCADE"), index=True
+    )
+    base_salary: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    bonus: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    equity: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    equity_vest_years: Mapped[int] = mapped_column(Integer, default=4, server_default="4")
+    sign_on: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    pto_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    benefits_notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    location: Mapped[str | None] = mapped_column(String(255), nullable=True)
+    # onsite | hybrid | remote
+    work_mode: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    start_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    deadline: Mapped[date | None] = mapped_column(Date, nullable=True, index=True)
+    # pending | negotiating | accepted | declined | expired
+    status: Mapped[str] = mapped_column(String(16), default="pending", server_default="pending")
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, default=_now, onupdate=_now)
+
+    application: Mapped["Application"] = relationship(back_populates="offers")
 
 
 class StatusEvent(Base):

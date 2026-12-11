@@ -1,4 +1,4 @@
-import type { Digest } from "../api/types";
+import type { Digest, OfferWithApplication } from "../api/types";
 
 export function makeDigest(overrides: Partial<Digest> = {}): Digest {
   return {
@@ -15,5 +15,33 @@ export function makeDigest(overrides: Partial<Digest> = {}): Digest {
     follow_ups_due: 0,
     recent_changes: [],
     ...overrides,
+  };
+}
+
+export function makeOffer(
+  id: number,
+  extra: Partial<OfferWithApplication> = {}
+): OfferWithApplication {
+  return {
+    id,
+    application_id: id,
+    company: `Co${id}`,
+    title: "SWE",
+    base_salary: 100000,
+    bonus: 0,
+    equity: 0,
+    equity_vest_years: 4,
+    sign_on: 0,
+    pto_days: null,
+    benefits_notes: null,
+    location: null,
+    work_mode: null,
+    start_date: null,
+    deadline: null,
+    status: "pending",
+    first_year_total: 100000,
+    created_at: "2026-01-01T00:00:00",
+    updated_at: "2026-01-01T00:00:00",
+    ...extra,
   };
 }

@@ -20,6 +20,7 @@ from .api import (
     digest,
     emails,
     interviews,
+    offers,
     parse,
     settings,
     suggestions,
@@ -97,6 +98,8 @@ app.include_router(contacts.router)
 app.include_router(interviews.application_router)
 app.include_router(interviews.router)
 app.include_router(interviews.suggestion_router)
+app.include_router(offers.application_router)
+app.include_router(offers.router)
 app.include_router(analytics.router)
 app.include_router(digest.router)
 app.include_router(parse.router)

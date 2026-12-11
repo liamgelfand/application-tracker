@@ -29,6 +29,7 @@ from ..services.settings_service import (
     get_hidden_board_statuses,
     get_min_confidence,
     get_poll_interval,
+    get_resume_text,
     set_auto_apply,
     set_auto_ghost_days,
     set_auto_ghost_enabled,
@@ -37,6 +38,7 @@ from ..services.settings_service import (
     set_hidden_board_statuses,
     set_min_confidence,
     set_poll_interval,
+    set_resume_text,
 )
 
 router = APIRouter(prefix="/api/settings", tags=["settings"])
@@ -68,6 +70,7 @@ def _settings_out(db: Session) -> SettingsOut:
         follow_up_days_by_status=get_follow_up_overrides(db),
         auto_ghost_enabled=get_auto_ghost_enabled(db),
         auto_ghost_days=get_auto_ghost_days(db),
+        resume_text=get_resume_text(db),
     )
 
 
@@ -102,6 +105,8 @@ def update_settings(
         set_auto_ghost_days(db, payload.auto_ghost_days)
     if payload.auto_ghost_enabled is not None:
         set_auto_ghost_enabled(db, payload.auto_ghost_enabled)
+    if payload.resume_text is not None:
+        set_resume_text(db, payload.resume_text)
     if payload.hidden_board_statuses is not None:
         try:
             set_hidden_board_statuses(db, payload.hidden_board_statuses)

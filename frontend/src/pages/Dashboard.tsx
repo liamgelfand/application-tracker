@@ -17,6 +17,7 @@ import BulkBar from "../components/BulkBar";
 import ViewsBar from "../components/ViewsBar";
 import { DEFAULT_VIEW_CONFIG, SORT_LABELS, sortApplications } from "../lib/views";
 import UpcomingInterviews from "../components/UpcomingInterviews";
+import OfferDeadlines from "../components/OfferDeadlines";
 import WeeklyDigest from "../components/WeeklyDigest";
 
 type View = "board" | "table";
@@ -593,6 +594,7 @@ export default function Dashboard() {
       <DuplicateBanner />
 
       {digest && <WeeklyDigest digest={digest} />}
+      <OfferDeadlines />
       <UpcomingInterviews />
 
       {reminders.length > 0 && (

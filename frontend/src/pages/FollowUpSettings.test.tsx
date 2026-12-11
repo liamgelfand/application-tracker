@@ -19,6 +19,7 @@ const SETTINGS: AppSettings = {
   follow_up_days_by_status: { interview: 5 },
   auto_ghost_enabled: false,
   auto_ghost_days: 45,
+  resume_text: "",
 };
 
 function renderSettings(settings: AppSettings = SETTINGS) {

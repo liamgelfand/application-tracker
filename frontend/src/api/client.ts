@@ -22,6 +22,10 @@ import type {
   Interview,
   InterviewInput,
   LLMProvider,
+  Offer,
+  OfferInput,
+  OfferWithApplication,
+  ResumeTailoring,
   ParsedJob,
   SavedView,
   SavedViewConfig,
@@ -155,6 +159,8 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ contact_id: contactId ?? null }),
     }),
+  tailorResume: (id: number) =>
+    request<ResumeTailoring>(`/applications/${id}/resume-tailoring`, { method: "POST" }),
   listReminders: () => request<FollowUpReminder[]>("/applications/reminders"),
   dismissFollowUp: (id: number) =>
     request<{ message: string }>(`/applications/${id}/dismiss-follow-up`, {
@@ -387,6 +393,23 @@ export const api = {
     }),
   interviewIcsUrl: (id: number) => `${BASE}/interviews/${id}/ics`,
   interviewCalendarUrl: () => `${BASE}/interviews/calendar.ics`,
+
+  // Offers
+  listOffers: () => request<OfferWithApplication[]>("/offers"),
+  listApplicationOffers: (applicationId: number) =>
+    request<Offer[]>(`/applications/${applicationId}/offers`),
+  createOffer: (applicationId: number, data: OfferInput) =>
+    request<Offer>(`/applications/${applicationId}/offers`, {
+      method: "POST",
+      body: JSON.stringify(data),
+    }),
+  updateOffer: (id: number, data: Partial<OfferInput>) =>
+    request<Offer>(`/offers/${id}`, {
+      method: "PATCH",
+      body: JSON.stringify(data),
+    }),
+  deleteOffer: (id: number) =>
+    request<{ message: string }>(`/offers/${id}`, { method: "DELETE" }),
 
   // Backup
   backupUrl: () => `${BASE}/backup`,

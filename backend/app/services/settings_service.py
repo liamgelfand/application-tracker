@@ -14,6 +14,7 @@ HIDDEN_BOARD_KEY = "hidden_board_statuses"
 FOLLOW_UP_BY_STATUS_KEY = "follow_up_days_by_status"
 AUTO_GHOST_ENABLED_KEY = "auto_ghost_enabled"
 AUTO_GHOST_DAYS_KEY = "auto_ghost_days"
+RESUME_TEXT_KEY = "resume_text"
 
 MIN_POLL_INTERVAL = 60
 MAX_POLL_INTERVAL = 86400
@@ -190,6 +191,16 @@ def get_auto_ghost_days(db: Session) -> int:
 def set_auto_ghost_days(db: Session, value: int) -> int:
     value = _check_days(value)
     set_setting(db, AUTO_GHOST_DAYS_KEY, str(value))
+    return value
+
+
+def get_resume_text(db: Session) -> str:
+    return get_setting(db, RESUME_TEXT_KEY, "") or ""
+
+
+def set_resume_text(db: Session, value: str) -> str:
+    value = value.strip()
+    set_setting(db, RESUME_TEXT_KEY, value)
     return value
 
 

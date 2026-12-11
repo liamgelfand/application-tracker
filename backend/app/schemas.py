@@ -1,10 +1,17 @@
 from __future__ import annotations
 
 import re
-from datetime import datetime
+from datetime import date, datetime
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    computed_field,
+    field_validator,
+    model_validator,
+)
 
 from .models import (
     ApplicationStatus,
@@ -495,8 +502,10 @@ class SettingsOut(BaseModel):
     follow_up_days_by_status: dict[ApplicationStatus, int] = Field(default_factory=dict)
     auto_ghost_enabled: bool = False
     auto_ghost_days: int = 45
+    resume_text: str = ""
 
 
+MAX_RESUME_CHARS = 30000
 Days = Annotated[int, Field(ge=1, le=365)]
 
 
@@ -510,6 +519,8 @@ class SettingsUpdate(BaseModel):
     follow_up_days_by_status: dict[ApplicationStatus, Days | None] | None = None
     auto_ghost_enabled: bool | None = None
     auto_ghost_days: Days | None = None
+    # Empty string clears it; null leaves it unchanged.
+    resume_text: str | None = Field(None, max_length=MAX_RESUME_CHARS)
 
 
 # ---------- Weekly digest ----------
@@ -925,3 +936,112 @@ class ProposedInterviewOut(BaseModel):
 class InterviewConfirmIn(InterviewCreate):
     # Needed when the suggestion isn't attached to an application yet.
     application_id: int | None = None
+
+
+# ---------- Offers ----------
+OfferStatus = Literal["pending", "negotiating", "accepted", "declined", "expired"]
+WorkMode = Literal["onsite", "hybrid", "remote"]
+Money = Annotated[int, Field(ge=0, le=100_000_000)]
+
+
+class OfferBase(BaseModel):
+    base_salary: Money = 0
+    bonus: Money = 0  # annual
+    equity: Money = 0  # total grant value
+    equity_vest_years: int = Field(4, ge=1, le=10)
+    sign_on: Money = 0  # one-time
+    pto_days: int | None = Field(None, ge=0, le=365)
+    benefits_notes: str | None = Field(None, max_length=10000)
+    location: str | None = Field(None, max_length=255)
+    work_mode: WorkMode | None = None
+    start_date: date | None = None
+    deadline: date | None = None
+    status: OfferStatus = "pending"
+
+    @field_validator("benefits_notes", "location")
+    @classmethod
+    def _optional_text(cls, value: str | None) -> str | None:
+        return _blank_to_none(value)
+
+
+class OfferCreate(OfferBase):
+    pass
+
+
+class OfferUpdate(BaseModel):
+    base_salary: Money | None = None
+    bonus: Money | None = None
+    equity: Money | None = None
+    equity_vest_years: int | None = Field(None, ge=1, le=10)
+    sign_on: Money | None = None
+    pto_days: int | None = Field(None, ge=0, le=365)
+    benefits_notes: str | None = Field(None, max_length=10000)
+    location: str | None = Field(None, max_length=255)
+    work_mode: WorkMode | None = None
+    start_date: date | None = None
+    deadline: date | None = None
+    status: OfferStatus | None = None
+
+    # These back NOT NULL columns: omitting them is fine, an explicit null is not.
+    @field_validator(
+        "base_salary",
+        "bonus",
+        "equity",
+        "equity_vest_years",
+        "sign_on",
+        "status",
+        mode="before",
+    )
+    @classmethod
+    def _reject_null(cls, value):
+        if value is None:
+            raise ValueError("may be omitted but not null")
+        return value
+
+    @field_validator("benefits_notes", "location")
+    @classmethod
+    def _optional_text(cls, value: str | None) -> str | None:
+        return _blank_to_none(value)
+
+
+class OfferOut(OfferBase):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    application_id: int
+    created_at: datetime
+    updated_at: datetime
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def first_year_total(self) -> int:
+        """Base + bonus + one year of vesting equity + sign-on."""
+        return (
+            self.base_salary
+            + self.bonus
+            + round(self.equity / self.equity_vest_years)
+            + self.sign_on
+        )
+
+
+class OfferListItemOut(OfferOut):
+    """An offer with the application it belongs to, for the comparison page."""
+
+    company: str
+    title: str
+
+
+# ---------- Resume tailoring ----------
+class BulletSuggestionOut(BaseModel):
+    original: str  # a line taken from the user's resume
+    suggested: str
+
+
+class ResumeTailoringOut(BaseModel):
+    source: Literal["llm", "keywords"]
+    matched_keywords: list[str] = []
+    missing_keywords: list[str] = []
+    bullet_suggestions: list[BulletSuggestionOut] = []
+    cover_letter: str | None = None
+    # Why only the keyword report was produced, when that is the case.
+    note: str | None = None

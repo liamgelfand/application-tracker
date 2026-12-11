@@ -8,6 +8,8 @@ import TagEditor from "../components/TagEditor";
 import ResearchPanel from "../components/ResearchPanel";
 import ContactsPanel from "../components/ContactsPanel";
 import InterviewsPanel from "../components/InterviewsPanel";
+import OffersPanel from "../components/OffersPanel";
+import ResumeTailoringPanel from "../components/ResumeTailoringPanel";
 
 export default function ApplicationDetail() {
   const { id } = useParams();
@@ -181,6 +183,10 @@ export default function ApplicationDetail() {
           </div>
 
           <InterviewsPanel key={`interviews-${app.id}`} applicationId={app.id} />
+
+          <OffersPanel key={`offers-${app.id}`} applicationId={app.id} />
+
+          <ResumeTailoringPanel key={`resume-${app.id}`} applicationId={app.id} />
 
           <ContactsPanel key={`contacts-${app.id}`} applicationId={app.id} />
 

@@ -11,6 +11,7 @@ import type {
 } from "../api/types";
 import { DEFAULT_HIDDEN_BOARD_STATUSES, STATUSES, STATUS_COLORS, STATUS_LABELS } from "../lib/statuses";
 import Modal from "../components/Modal";
+import ResumeCard from "../components/ResumeCard";
 
 const PROVIDER_PRESETS: Record<
   string,
@@ -1251,6 +1252,8 @@ export default function Settings() {
         </div>
         <FollowUpSettings settings={settings} />
       </div>
+
+      <ResumeCard settings={settings} />
 
       <UpdatesCard />
       <BackupCard />
